@@ -499,6 +499,27 @@ static char                   g_report[kReportBytes];
 static std::atomic<size_t>    g_reportUsed{0};
 static uint64_t               g_dvarReadKeys[kDvarReadsLogged];
 static std::atomic<uint32_t>  g_dvarReads{0};
+static std::atomic<bool>      g_dvarReadsLock{false};
+
+// DEBUG only: protect both the 64 entry keys and the count, including resets.
+// The original atomic count alone published a slot before its key was written,
+// and parallel writers could overwrite one another's diagnostic signatures.
+struct DvarReadGuard
+{
+    DvarReadGuard()
+    {
+        while (g_dvarReadsLock.exchange(true, std::memory_order_acquire))
+            sceKernelUsleep(100);
+    }
+
+    ~DvarReadGuard() { g_dvarReadsLock.store(false, std::memory_order_release); }
+};
+
+static void ResetDvarReadKeys()
+{
+    DvarReadGuard lock;
+    g_dvarReads.store(0, std::memory_order_relaxed);
+}
 
 struct Dispatch
 {
@@ -2646,6 +2667,7 @@ static void DescribeScriptValue(uintptr_t slot, char* out, size_t size)
 
 static bool FirstDvarRead(uint64_t key)
 {
+    DvarReadGuard lock;
     const uint32_t count = g_dvarReads.load(std::memory_order_acquire);
 
     for (uint32_t i = 0; i < count && i < kDvarReadsLogged; ++i)
@@ -4845,7 +4867,7 @@ static uint64_t LoadXAssets_h(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4
                 snprintf(gpuContext.names[i], kNameMax, "%s", g_stack[i].mod.name);
             g_gpuLevelContext.Reset();
             g_gpuLevelContext.TryPush(gpuContext);
-            g_dvarReads.store(0, std::memory_order_release);
+            ResetDvarReadKeys();
 
             g_dispatches.Reset();
             g_dispatchSkipped.store(0, std::memory_order_relaxed);
