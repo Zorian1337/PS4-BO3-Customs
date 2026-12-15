@@ -3414,17 +3414,25 @@ static int ReachUdp(Session& session, Link& link)
 
     auto settle = [&](uint32_t from, uint8_t version) -> int
     {
+        int socket = -1;
+        uint16_t port = 0;
+        bool expectedHost = false;
         for (int i = 0; i < count; ++i)
         {
-            if (candidates[i] == from && sockets[i] >= 0)
-            {
-                link.socket = sockets[i];
-                link.port = ports[i];
-            }
+            if (candidates[i] != from)
+                continue;
+            expectedHost = true;
+            socket = sockets[i];
+            port = ports[i];
+            break;
         }
 
-        if (link.socket < 0 && !FindRoute(from, &link.socket, &link.port))
+        if (!expectedHost || (socket < 0 && !FindRoute(from, &socket, &port)) ||
+            socket < 0 || !port)
             return 0;
+
+        link.socket = socket;
+        link.port = port;
 
         const uint8_t* const b = (const uint8_t*)&from;
         link.address = from;
@@ -3477,7 +3485,16 @@ static int ReachUdp(Session& session, Link& link)
             UdpHeader header;
             memcpy(&header, arrival.bytes, sizeof(header));
 
-            if (header.token != link.token)
+            // Discovery is for the lobby's host candidates and the initial
+            // manifest request only. A route learned from unrelated game
+            // traffic is not sufficient to select that peer.
+            bool expectedHost = false;
+            for (int i = 0; i < count; ++i)
+                expectedHost = expectedHost || candidates[i] == arrival.from;
+
+            if (!expectedHost || header.token != link.token ||
+                header.object != -1 || header.offset != 0 ||
+                (header.type != kUdpPiece && header.type != kUdpRefuse))
                 continue;
 
             const uint8_t* const b = (const uint8_t*)&arrival.from;
