@@ -331,6 +331,10 @@ static int                     g_unshownCount = 0;
 static bool                    g_frontendReloadReady = false;
 static bool                    g_quietReload = false;
 static bool                    g_reloadCheck = false;
+constexpr uint8_t kUiZoneWaitIdle = 0;
+constexpr uint8_t kUiZoneWaitPending = 1;
+constexpr uint8_t kUiZoneWaitHeldReady = 2;
+static std::atomic<uint8_t>     g_uiZoneWaitState{kUiZoneWaitIdle};
 static std::atomic<bool>        g_frontendApplyPending{false};
 static std::atomic<bool>        g_frontendApplying{false};
 static std::atomic<bool>        g_frontendApplyLoading{false};
@@ -4595,6 +4599,10 @@ static bool FreesModZones(const ZoneInfo* zones, int count)
 
 static void WaitForModZones(const ZoneInfo* zones, int count, int from)
 {
+    // UI callers see the pending request before the native loader starts.
+    // They never need to inspect the mutable wait-zone names.
+    g_uiZoneWaitState.store(kUiZoneWaitPending, std::memory_order_release);
+
     if (!g_reloadCheck)
     {
         g_waitZoneCount = 0;
@@ -4620,7 +4628,10 @@ static void WaitForModZones(const ZoneInfo* zones, int count, int from)
     {
         g_reloadCheck = true;
         g_reloadSince = sceKernelGetProcessTime();
+        g_uiZoneWaitState.store(kUiZoneWaitPending, std::memory_order_release);
     }
+    else
+        g_uiZoneWaitState.store(kUiZoneWaitIdle, std::memory_order_release);
 }
 
 static void TraceModTransition(const char* when, const char* level);
@@ -8129,6 +8140,8 @@ void T7Maps_FrameWork()
 
     if (!g_reloadCheck)
     {
+        // The loader may have published Pending before setting reloadCheck.
+        // This early frame must not clear its pending publication.
         SetRefreshOnClose(false);
         return;
     }
@@ -8136,6 +8149,7 @@ void T7Maps_FrameWork()
     if (g_inLevel)
     {
         g_reloadCheck = false;
+        g_uiZoneWaitState.store(kUiZoneWaitIdle, std::memory_order_release);
         g_reloadForced = false;
         SetRefreshOnClose(false);
         return;
@@ -8154,10 +8168,12 @@ void T7Maps_FrameWork()
 
     if (ready < g_waitZoneCount || AnyZoneLoading())
     {
+        g_uiZoneWaitState.store(kUiZoneWaitPending, std::memory_order_release);
         if (!g_reloadHeld && sceKernelGetProcessTime() - g_reloadSince > kModLoadWaitUs)
         {
             T7Log_Write("[Mods] the new mods are still loading after 60 s; their menus show after your next match");
             g_reloadCheck = false;
+            g_uiZoneWaitState.store(kUiZoneWaitIdle, std::memory_order_release);
             g_reloadForced = false;
         }
 
@@ -8173,10 +8189,12 @@ void T7Maps_FrameWork()
 
     if (g_reloadHeld)
     {
+        g_uiZoneWaitState.store(kUiZoneWaitHeldReady, std::memory_order_release);
         SetRefreshOnClose(ui);
         return;
     }
 
+    g_uiZoneWaitState.store(kUiZoneWaitIdle, std::memory_order_release);
     g_reloadCheck = false;
     g_reloadForced = false;
     g_frontendApplyLoading = false;
@@ -8433,7 +8451,11 @@ bool T7Maps_NeedsLuaRetention(const char* name)
 bool T7Maps_UiTransitionBusy()
 {
     using namespace T7Maps;
-    return g_base && (g_frontendApplyPending || g_frontendApplying || g_frontendApplyLoading || AnyZoneLoading());
+    if (!g_base)
+        return false;
+
+    const bool queuedZonesBusy = g_uiZoneWaitState.load(std::memory_order_acquire) == kUiZoneWaitPending;
+    return queuedZonesBusy || g_frontendApplyPending || g_frontendApplying || g_frontendApplyLoading || AnyZoneLoading();
 }
 
 static_assert(T7Maps::kNameMax == kT7ShareName, "shared names use the map name size");
