@@ -3663,7 +3663,7 @@ void T7Lua_Tick()
     }
 #endif
 
-    if (!FrontendReadyForInjection())
+    if (!FrontendReadyForInjection() || T7Maps_UiTransitionBusy())
         return;
 
     if (g_menuInitPending && UiUp() && UiTryLock())
@@ -3701,7 +3701,7 @@ void T7Lua_Tick()
     else if (!T7Maps_InLevel() && UiTryLock())
     {
         // Lobby housekeeping does not need to run while the game is active.
-        if (UiUp())
+        if (!T7Maps_UiTransitionBusy() && UiUp())
             RunLua(k_lobbyTickLua, "=bo3customs_lobbytick");
 
         UiUnlock();
