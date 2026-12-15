@@ -107,7 +107,8 @@ static void T7Log_Write(const char* format, ...)
 namespace T7Lua {
 alignas(uintptr_t) static unsigned char memory[128];
 static uintptr_t g_base=(uintptr_t)memory, g_pcUtilState=0, g_mouseState=0;
-static bool g_forceInject=false, allowLock=true;
+static bool g_forceInject=false, allowLock=true, transitionBusy=false;
+static bool T7Maps_UiTransitionBusy() { return transitionBusy; }
 static unsigned locks=0, unlocks=0;
 constexpr uintptr_t kLuaState=0;
 static bool UiTryLock() { if (!allowLock) return false; ++locks; return true; }
@@ -190,6 +191,12 @@ int main()
             retentionTraceFound=true;
     assert(retentionTraceFound);
     assert(T7Lua::locks==T7Lua::unlocks);
+    T7Lua::transitionBusy=true;
+    const auto locksBefore=T7Lua::locks;
+    T7Lua_TraceState("transition test");
+    assert(T7Lua::locks==locksBefore+1 && T7Lua::locks==T7Lua::unlocks);
+    assert(lines.back().find("no Lua inspected")!=std::string::npos);
+    T7Lua::transitionBusy=false;
     bool found=false;
     for (const auto& line:lines)
     {
