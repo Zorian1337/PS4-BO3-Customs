@@ -1,0 +1,23 @@
+name: Lua console test package
+on:
+  push:
+    branches: [test-package/lua-a8d6b57]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - name: Verify exact tested Lua blobs
+        run: |
+          test "$(git hash-object Lua/ui_scripts/mods.lua)" = e56db90f90241bbbff2adff806b158e172c66be7
+          test "$(git hash-object Lua/ui_scripts/mapselect.lua)" = ac184951dc2c0c5970c48f9855e1ed83e5d62ca1
+          mkdir -p package/BO3-Customs/ui_scripts
+          cp Lua/ui_scripts/mods.lua Lua/ui_scripts/mapselect.lua package/BO3-Customs/ui_scripts/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: BO3-Customs-Lua-a8d6b57
+          path: package/
+          if-no-files-found: error
+          retention-days: 14
