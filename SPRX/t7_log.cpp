@@ -1167,7 +1167,8 @@ static uint64_t ErrorDialog(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, 
     T7Log_Write("[Error] Com_Error %u: %s (%u script runtime error(s) this level)", (uint32_t)a1,
                 message ? message : "(no message)", g_scriptErrors);
 
-    if (message && (strstr(message, "Clientfield Mismatch") || strstr(message, "clientfield mismatch")))
+    if (message && (strstr(message, "Clientfield Mismatch") || strstr(message, "clientfield mismatch") ||
+                    strstr(message, "EXE_CLIENT_FIELD_MISMATCH")))
         T7Maps_TraceDiagnostics("clientfield mismatch");
 
     if (message && strstr(message, "EXE_ERR_BG_CACHE"))
