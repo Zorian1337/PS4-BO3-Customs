@@ -48,6 +48,8 @@ constexpr size_t kElementUpdate    = 272;
 
 constexpr size_t kStateTop  = 72;
 constexpr size_t kStateBase = 80;
+constexpr size_t kStateStackLast = 88;
+constexpr size_t kStateStack = 96;
 constexpr uint32_t kTypeLightUserdata = 2;
 constexpr uint32_t kTypeString        = 4;
 constexpr uint32_t kTypeUserdata      = 7;
@@ -551,12 +553,20 @@ static uint64_t RegisterImage_h(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t 
 
         if (image)
         {
-            if (a1 > UINTPTR_MAX - kStateTop || !RangeReadable((uintptr_t)a1 + kStateTop, 8))
+            if (a1 > UINTPTR_MAX - kStateStack ||
+                !RangeReadable((uintptr_t)a1 + kStateTop, 8) ||
+                !RangeReadable((uintptr_t)a1 + kStateStackLast, 8) ||
+                !RangeReadable((uintptr_t)a1 + kStateStack, 8))
                 return ((Hook_t)g_registerOriginal)(a1, a2, a3, a4, a5, a6, x0, x1, x2, x3, x4, x5, x6, x7);
 
-            uint64_t top = *(uint64_t*)(a1 + kStateTop);
+            const uint64_t top = *(const uint64_t*)(a1 + kStateTop);
+            const uint64_t stack = *(const uint64_t*)(a1 + kStateStack);
+            const uint64_t last = *(const uint64_t*)(a1 + kStateStackLast);
 
-            if (top > UINTPTR_MAX - 16 || !RangeReadable((uintptr_t)top, 16))
+            // The native HKS VM grows its stack before a push. Our direct
+            // lightuserdata push must never write past the VM's stackLast.
+            if (!stack || top < stack || last < top || last - top < 16 ||
+                top > UINTPTR_MAX - 16 || !RangeReadable((uintptr_t)top, 16))
                 return ((Hook_t)g_registerOriginal)(a1, a2, a3, a4, a5, a6, x0, x1, x2, x3, x4, x5, x6, x7);
 
             *(uint32_t*)top = kTypeLightUserdata;
