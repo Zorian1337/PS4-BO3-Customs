@@ -75,6 +75,7 @@ static bool IsPictureName(const char* name) { return std::strncmp(name,"custom_p
 static unsigned nativeCalls=0, whiteLookups=0;
 static bool whiteAvailable=true;
 static uint16_t* generationToChange=nullptr;
+static uint16_t* handleGenerationToChange=nullptr;
 static uint64_t expected[6];
 alignas(16) static uint8_t whiteImage[512];
 static uint64_t Native(uint64_t a,uint64_t b,uint64_t c,uint64_t d,uint64_t e,uint64_t f,
@@ -94,12 +95,13 @@ static uint64_t FindAsset(uint64_t type,const char* name,uint64_t error,uint64_t
     ++whiteLookups;
     if (generationToChange)
         ++*generationToChange;
+    if (handleGenerationToChange)
+        ++*handleGenerationToChange;
     return whiteAvailable ? (uintptr_t)whiteImage : 0;
 }
 static uint64_t RetryPicture(Picture& picture) { return picture.image; }
 """ + PICTURE_LOOKUP + "\n" + STILL_OURS + "\n" + RETIRE_PICTURE + "\n" + LIVE_STOCK + "\n" + PICTURE_FOR + r"""
-static uint64_t ElementArgument(uint64_t L)
-""" + ELEMENT_ARGUMENT[ELEMENT_ARGUMENT.index("{"):] + r"""
+""" + ELEMENT_ARGUMENT + r"""
 static uint64_t SetImage_h(uint64_t a1,uint64_t a2,uint64_t a3,uint64_t a4,uint64_t a5,uint64_t a6,
                            double x0,double x1,double x2,double x3,double x4,double x5,double x6,double x7)
 """ + SET_IMAGE[SET_IMAGE.index("{"):] + r"""
@@ -208,6 +210,17 @@ int main()
     assert(*(uint64_t*)(g_base+kElements+408*3+kElementImage)==0x4321 && nativeCalls==2);
     generationToChange=nullptr;
     *(uint16_t*)(handle+2)=10;
+
+    // A reentrant native lookup may replace both the slot generation and
+    // its handle with a valid new element at exactly the same address.
+    generationToChange=(uint16_t*)(g_base+kGenerations+2*3);
+    handleGenerationToChange=(uint16_t*)(handle+2);
+    *(uint64_t*)(g_base+kElements+408*3+kElementImage)=0x9876;
+    assert(Invoke(state,stack,(uintptr_t)customImage)==0);
+    assert(*(uint64_t*)(g_base+kElements+408*3+kElementImage)==0x9876);
+    assert(*generationToChange==11 && *handleGenerationToChange==11 && nativeCalls==2);
+    generationToChange=nullptr;
+    handleGenerationToChange=nullptr;
 
     // Capacity exhaustion never overwrites old tombstones or drops the active
     // ownership record. New custom images are refused, but stale callbacks are
