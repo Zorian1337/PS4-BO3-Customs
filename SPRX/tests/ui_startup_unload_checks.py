@@ -114,7 +114,9 @@ int main(){
  assert(FrontendReadyForInjection() && probes==2);
  assert(g_completedMainState==state);
  auto before=probes;assert(FrontendReadyForInjection() && probes==before);
+ g_pcUtilState=state;g_mouseState=state;
  T7Lua_FrontendWillLoad(); // The engine reuses the same VM address after Complex.
+ assert(g_pcUtilState==0 && g_mouseState==0 && "stale helpers must not be ready in a new frontend generation");
  menuExists=false;assert(g_completedMainState==0);
  for(int i=0;i<29;++i)assert(!FrontendReadyForInjection());
  assert(!FrontendReadyForInjection() && probes==before+1);

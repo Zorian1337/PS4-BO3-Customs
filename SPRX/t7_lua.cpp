@@ -3613,6 +3613,10 @@ void T7Lua_FrontendWillLoad()
 {
     T7Lua::g_completedMainState.store(0, std::memory_order_release);
     T7Lua::g_frontendGeneration.fetch_add(1, std::memory_order_acq_rel);
+    // The engine may reuse the same Lua-state address after a reload.
+    // Pointer equality alone must not certify helpers from a retired frontend.
+    T7Lua::g_pcUtilState = 0;
+    T7Lua::g_mouseState = 0;
     T7Lua::g_menuInitPending.store(false, std::memory_order_release);
     T7Lua::g_frontendInjectionBlocked.store(false, std::memory_order_release);
 }
