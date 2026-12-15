@@ -674,9 +674,11 @@ static uint64_t SetImage_h(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, u
                 return ((Hook_t)g_setImageOriginal)(a1, a2, a3, a4, a5, a6, x0, x1, x2, x3, x4, x5, x6, x7);
 
             const uint64_t white = g_findAsset ? g_findAsset(kImageType, "$white", 0, 0) : 0;
+            // The native lookup may reenter UI code. Revalidate the original
+            // element before writing the fallback image into it.
             if (white && white <= UINTPTR_MAX - kImageStreamed &&
                 RangeReadable((uintptr_t)white + kImageStreamed, 1) &&
-                !*(uint8_t*)(white + kImageStreamed))
+                !*(uint8_t*)(white + kImageStreamed) && ElementArgument(a1) == element)
             {
                 *(uint64_t*)(element + kElementImage) = white;
                 *(uint8_t*)(element + kElementFlags) &= (uint8_t)~2;
