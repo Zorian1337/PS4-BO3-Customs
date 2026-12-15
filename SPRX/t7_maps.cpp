@@ -508,8 +508,11 @@ struct DvarReadGuard
 {
     DvarReadGuard()
     {
+        // Script callbacks may hold a nonsleeping engine lock. The bounded
+        // DEBUG-only key table is small; never sleep inside this native path.
         while (g_dvarReadsLock.exchange(true, std::memory_order_acquire))
-            sceKernelUsleep(100);
+        {
+        }
     }
 
     ~DvarReadGuard() { g_dvarReadsLock.store(false, std::memory_order_release); }

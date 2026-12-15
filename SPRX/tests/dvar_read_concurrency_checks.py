@@ -18,6 +18,11 @@ state = text[start:end]
 start = text.index("static bool FirstDvarRead(")
 end = text.index("#endif", start)
 helper = text[start:end]
+# Native script callbacks can hold nonsleeping locks; the DEBUG key guard
+# must not call a kernel sleep API while contended.
+if "struct DvarReadGuard" in state:
+    guard_body = state.split("struct DvarReadGuard", 1)[1]
+    assert "sceKernelUsleep(" not in guard_body
 # Allows exact old production body to be run as a red-test control.
 reset = "ResetDvarReadKeys()" if "static void ResetDvarReadKeys()" in state else "g_dvarReads.store(0, std::memory_order_release)"
 fixture = r'''
