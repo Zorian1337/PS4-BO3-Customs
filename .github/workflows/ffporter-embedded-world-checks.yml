@@ -22,6 +22,6 @@ jobs:
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           global-json-file: Tool/Porter/global.json
-      - name: Run offline fidelity checks
-        working-directory: Tool/Porter
-        run: dotnet run --project tests/FFPorter.Checks/FFPorter.Checks.csproj -c Debug -- --only fidelity
+      - name: Build and run complete offline converter suite
+        shell: cmd
+        run: Tool\Porter\tests\run.cmd
