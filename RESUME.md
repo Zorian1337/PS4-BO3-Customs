@@ -1,4 +1,11 @@
-# Current SPRX handoff — 2026-11-18
+# Current SPRX handoff — 2026-12-15
+
+## Latest development pass (2026-12-15)
+
+- PR #64 (`fix/verified-lua-stability`) at `11d663ab72cbfdbb67716d090219df6b5c4b161b` passed eight PR and five push workflows, including native BO3 Auto Build run 49492614705. The new Dvar-boundary correction below requires its own exact-head CI.
+- Startup probe: the native SetDvar, FindDvar and DvarText calls were not individually guarded against a reentrant frontend change. The correction rechecks the existing VM/generation/error/busy predicate before invoking the next native boundary and publishing readiness. Isolated production-body fixture: old logic fails the no-stale-probe assertion; corrected logic passes 16 simulated interleavings and normal readiness with GCC/Clang ASan/UBSan. The registered startup regression now covers these Dvar boundaries. This is source-level hardening, not proven console causality.
+- All ten open issues still require some combination of console reproduction, matching executable or mod evidence, or further native/source analysis. #32's converter source has already merged; full affected-map/console acceptance is outstanding.
+- Remote workstation is offline. No deployment, release or issue closure. Historical records below remain reference material.
 
 Read `AGENTS.md`, this current handoff, and [the authoritative SPRX roadmap](docs/PS4-STABILITY-ROADMAP-2026-11-17.md) first. The dedicated [stable PS4 test-build handoff](docs/TEST-BUILD-HANDOFF-2026-11-18.md) contains artifact identity, install/rollback procedure and staged console gates.
 

@@ -3382,21 +3382,23 @@ static bool FrontendReadyForInjection()
         return false;
     }
     const uint64_t errorEpoch = g_frontendErrorEpoch.load(std::memory_order_acquire);
+    // Every native boundary may reenter frontend/error handling. Validate the
+    // original VM before the next native call and before publishing readiness.
+    const auto stillCurrent = [&]() {
+        return !T7Maps_UiTransitionBusy() && UiUp() &&
+            state == *(const uintptr_t*)(g_base + kLuaState) &&
+            current == g_frontendGeneration.load(std::memory_order_acquire) &&
+            errorEpoch == g_frontendErrorEpoch.load(std::memory_order_acquire) &&
+            !g_frontendInjectionBlocked.load(std::memory_order_acquire);
+    };
     SetDvar("bo3customs_menus", "0");
+    if (!stillCurrent()) { UiUnlock(); return false; }
     const bool probed = RunLuaOn(state, k_menusProbeLua, "=bo3customs_startup_menu_probe");
-    // A probe can invoke native code which changes the frontend or reports an
-    // error. Never publish a result from that earlier UI generation.
-    if (T7Maps_UiTransitionBusy() || !UiUp() ||
-        state != *(const uintptr_t*)(g_base + kLuaState) ||
-        current != g_frontendGeneration.load(std::memory_order_acquire) ||
-        errorEpoch != g_frontendErrorEpoch.load(std::memory_order_acquire) ||
-        g_frontendInjectionBlocked.load(std::memory_order_acquire))
-    {
-        UiUnlock();
-        return false;
-    }
+    if (!stillCurrent()) { UiUnlock(); return false; }
     const uintptr_t dvar = FindDvar("bo3customs_menus");
+    if (!stillCurrent()) { UiUnlock(); return false; }
     const char* const text = dvar ? DvarText(dvar) : nullptr;
+    if (!stillCurrent()) { UiUnlock(); return false; }
     const bool ready = probed && text && atoi(text) == 1;
     const bool broken = probed && text && atoi(text) == 2;
     if (ready) g_completedMainState.store(state, std::memory_order_release);

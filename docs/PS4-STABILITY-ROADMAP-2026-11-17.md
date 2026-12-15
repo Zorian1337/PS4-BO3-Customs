@@ -1,4 +1,8 @@
-# Authoritative SPRX roadmap status — 2026-11-18
+# Authoritative SPRX roadmap status — 2026-12-15
+
+## Current branch update
+
+PR #64 at `11d663ab72cbfdbb67716d090219df6b5c4b161b` passed all 13 PR/push workflows, including native build 49492614705. A follow-up addresses the uncovered native Dvar boundaries around the startup probe: reentrant changes can invalidate the VM before RunLuaOn or invalidate readiness before publication. Existing pointer/generation/error/busy validation is now reused after each native call, without changing the probe result or unlock contract. The isolated old production body failed the pre-probe assertion; the revised body passed 16 simulated interleavings plus normal readiness with GCC and Clang ASan/UBSan. Exact-head CI and hardware acceptance remain separate. This advances #29 but does not establish that this interleaving caused the console crash. Wait-list producer/consumer synchronization and image generation/ownership remain unresolved. See RESUME.md for the latest handoff; older state below is historical.
 
 **Scope:** BO3-Customs SPRX/runtime and its companion Lua only. FFPorter, Osiris and unrelated projects remain deferred.
 

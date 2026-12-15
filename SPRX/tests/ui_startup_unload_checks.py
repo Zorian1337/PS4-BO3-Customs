@@ -59,14 +59,22 @@ static void T7Log_Write(const char*, ...){}
 static bool UiUp(){return uiReady;}
 static bool UiTryLock(){if(locked) return false; if(busyOnLock) busy=true; return true;}
 static void UiUnlock(){++unlocks;}
-static void SetDvar(const char*,const char*){}
+static int dvarStage=0,dvarEvent=0;
+static void DvarTransition(int stage){
+ if(dvarStage!=stage)return;
+ if(dvarEvent==1)state+=16;
+ if(dvarEvent==2)T7Lua_FrontendWillLoad();
+ if(dvarEvent==3)T7Lua_OnUiLuaError(state);
+ if(dvarEvent==4)busy=true;
+}
+static void SetDvar(const char*,const char*){DvarTransition(1);}
 static bool RunLuaOn(uintptr_t,const char*,const char*){++probes;
  if(probeEvent==1) T7Lua_OnUiLuaError(state);
  if(probeEvent==2) T7Lua_FrontendWillLoad();
  if(probeEvent==3) state+=16;
  return true;}
-static uintptr_t FindDvar(const char*){return 1;}
-static const char* DvarText(uintptr_t){return menuExists?"1":"2";}
+static uintptr_t FindDvar(const char*){DvarTransition(2);return 1;}
+static const char* DvarText(uintptr_t){DvarTransition(3);return menuExists?"1":"2";}
 GATE
 }
 RESET
@@ -188,6 +196,18 @@ int main(){
  for(int i=0;i<29;++i)assert(!FrontendReadyForInjection());
  assert(FrontendReadyForInjection() && g_completedMainState==state);
  puts("PASS: startup probe defers busy transitions and rejects reentrant error/state changes");
+ // Native Dvar calls bracket the probe and may also reenter frontend handling.
+ for(dvarStage=1;dvarStage<=3;++dvarStage)for(dvarEvent=1;dvarEvent<=4;++dvarEvent){
+    T7Lua_FrontendWillLoad();busy=false;
+    for(int i=0;i<29;++i)assert(!FrontendReadyForInjection());
+    const auto p=probes,u=unlocks;
+    assert(!FrontendReadyForInjection() && !g_completedMainState && unlocks==u+1);
+    assert(probes==p+(dvarStage==1?0:1));
+ }
+ dvarStage=dvarEvent=0;busy=false;T7Lua_FrontendWillLoad();
+ for(int i=0;i<29;++i)assert(!FrontendReadyForInjection());
+ assert(FrontendReadyForInjection() && g_completedMainState==state);
+ puts("PASS: Dvar boundaries reject stale VM calls and stale readiness, with normal recovery");
  g_frontendInjectionBlocked=false;inLevel=true;T7Lua_OnUiLuaError(state);assert(!g_frontendInjectionBlocked);inLevel=false;
  assert(Frame_h(17,2,3,4,5,6,1.25,2,3,4,5,6,7,8)==0xDEADBEEF);
  assert(order=="MSBNL");
