@@ -186,8 +186,42 @@ public sealed class T7GfxWorldConverter : IT7AssetConverter, IT7StreamPlanner
 
         private void XModelPointer(long field)
         {
-            if (Q(field) is Inline or InlineAlias)
-                throw new InvalidDataException($"{Label}: a model loaded inside the world is not supported (not found in retail maps)");
+            if (Q(field) is not (Inline or InlineAlias))
+                return;
+
+            T7Walk.Span first = Peek("embedded model", T7XModelConverter.PcModelSize);
+            T7Walk.Registration? registration = null;
+            foreach (T7Walk.Registration candidate in asset.Registrations)
+            {
+                if (candidate.Type == T7AssetTypes.XModel && candidate.FilePos >= first.FileOffset + first.Size && candidate.Header == first.At
+                    && (registration == null || candidate.FilePos < registration.Value.FilePos))
+                    registration = candidate;
+            }
+            if (registration == null)
+                throw new InvalidDataException($"{Label}: embedded model at PC read {Position} has no matching registration");
+
+            int end = Position;
+            while (end < asset.Reads.Count && asset.Reads[end].FileOffset < registration.Value.FilePos)
+            {
+                T7Walk.Span read = asset.Reads[end];
+                if (read.Size > registration.Value.FilePos - read.FileOffset)
+                    throw new InvalidDataException($"{Label}: embedded model '{registration.Value.Name}' registration ends within PC read {end}");
+                end++;
+            }
+
+            if (rewrite == null)
+            {
+                // T7XModelConverter.PlanStreams separately plans registered
+                // nested models and meshes, including models in gfxworld.
+                _position = end;
+                return;
+            }
+            var converter = context.NestedConverter(T7AssetTypes.XModel)
+                ?? throw new InvalidDataException($"{Label}: embedded model '{registration.Value.Name}' needs the XModel converter");
+            if (!converter.TryConvertNested(context, rewrite, T7AssetTypes.XModel, end, out string? why))
+                throw new InvalidDataException($"{Label}: embedded model '{registration.Value.Name}': {why}");
+            if (rewrite.Position != end)
+                throw new InvalidDataException($"{Label}: embedded model '{registration.Value.Name}' converted to read {rewrite.Position}, it ends at {end}");
         }
 
 
