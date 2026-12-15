@@ -354,12 +354,13 @@ internal static class CommunityChecks
         Program.Check(error == null && File.Exists(Path.Combine(output, "mp_flat", "mp_flat.ff")) && File.Exists(Path.Combine(output, "mp_flat", "snd", "all", "mp_flat.all.sabl")),
             "a single-file zip with no top folder, size or checksum works too");
 
-        string modFolder = Path.Combine(scratch, "out", "mods", "coolmod");
+        string modsOutput = Path.Combine(scratch, "out", "mods");
+        string modFolder = Path.Combine(modsOutput, "coolmod");
         error = Fails(() => CommunityDownloader.DownloadAsync(Map("coolmod"), modFolder, reporter, Log, new PauseGate(), default));
-        Program.Check(error == null && modFiles.All(pair => File.ReadAllBytes(Path.Combine(output, "mods", pair.Key.Replace('/', '\\'))).AsSpan().SequenceEqual(pair.Value))
+        Program.Check(error == null && modFiles.All(pair => File.ReadAllBytes(Path.Combine(modsOutput, pair.Key.Replace('/', '\\'))).AsSpan().SequenceEqual(pair.Value))
             && !File.Exists(Path.Combine(output, "coolmod", "core_mod.ff")), $"a mod unpacks into mods\\<mod> with its zones ({error?.Message ?? "ok"})");
-        error = Fails(() => CommunityDownloader.DownloadAsync(Map("zm_looks_like_a_map"), Path.Combine(output, "mods", "zm_looks_like_a_map"), reporter, Log, new PauseGate(), default));
-        Program.Check(error is InvalidDataException && !Directory.Exists(Path.Combine(output, "mods", "zm_looks_like_a_map")), $"a download typed as a mod that holds no mod zone is refused ({error?.Message})");
+        error = Fails(() => CommunityDownloader.DownloadAsync(Map("zm_looks_like_a_map"), Path.Combine(modsOutput, "zm_looks_like_a_map"), reporter, Log, new PauseGate(), default));
+        Program.Check(error is InvalidDataException && !Directory.Exists(Path.Combine(modsOutput, "zm_looks_like_a_map")), $"a download typed as a mod that holds no mod zone is refused ({error?.Message})");
 
         server.Slow = "/t7/maps/zm_slow/zm_slow.zip";
         using (var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(1.2)))
