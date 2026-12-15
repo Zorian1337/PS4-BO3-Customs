@@ -4549,12 +4549,20 @@ static int AddModZones(const ZoneInfo* zones, int count, ZoneInfo* out)
     int through = 0;
     const int added = StackEntries(0, mode, out + count, room, &records, &through);
 
+    const bool moreRequested = added > 0 && through < g_stackCount;
+
     if (added == 0)
     {
         if (previous)
             memcpy(g_stack, previous, (size_t)previousCount * sizeof(StackMod));
 
         g_stackCount = previousCount;
+    }
+    else if (moreRequested)
+    {
+        // Only the accepted prefix may redirect files. The next apply step
+        // reconstructs the requested stack from the preserved selection.
+        g_stackCount = through;
     }
 
     EndListWrite();
@@ -4566,7 +4574,7 @@ static int AddModZones(const ZoneInfo* zones, int count, ZoneInfo* out)
     ResetScriptClaims();
     SetLoaded(through);
 
-    if (added > 0 && through < g_stackCount)
+    if (moreRequested)
         g_applyWanted.store(true);
 
     for (int i = 0; i < added; ++i)
