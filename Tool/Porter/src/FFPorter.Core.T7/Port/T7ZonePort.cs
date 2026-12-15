@@ -391,6 +391,14 @@ public static class T7ZonePort
                         problems.Add($"cannot convert {label}: {why}");
                 }
             }
+            // The texture-combo converter strips PC-only nested data. Preserve
+            // externally referenced alias targets before layout/linking, including
+            // those with no original top-level table entry.
+            List<T7OutputAsset> aliasAssets = problems.Count == 0
+                ? RehomeComboAliases(context, outputs, problems)
+                : [];
+            if (aliasAssets.Count > 0)
+                _strategies["re-homed texturecombo alias targets"] = aliasAssets.Count;
             foreach (string warning in context.Warnings.Take(40))
                 _log($"[{_stem}] warning: {warning}");
             string problemReport = Workspace.ReportPath(_report, ".problems.txt");
@@ -417,6 +425,7 @@ public static class T7ZonePort
                 context.Builder.Assets.Add(outputs[i]!);
                 context.Builder.MapAsset(pc, i, _outputIndex[i]);
             }
+            context.Builder.Assets.AddRange(aliasAssets);
             RemapDonors(context.Builder, pc, outputs, _outputIndex, options.Donors);
             _outputs = outputs;
             _assembled = true;
@@ -622,6 +631,115 @@ public static class T7ZonePort
             context.Warnings.Add($"streams ({group.Key}): {group.Count()} items, e.g. {group.First()}");
         fidelity?.Streams(result, plan);
         fidelity?.Step(1, $"{xpakFile} · done");
+    }
+
+    private static List<T7OutputAsset> RehomeComboAliases(T7PortContext context, IReadOnlyList<T7OutputAsset?> outputs, List<string> problems)
+    {
+        var additions = new List<T7OutputAsset>();
+        if (context.Fallouts.Count == 0)
+            return additions;
+
+        T7WalkIndex pc = context.Pc;
+        var targets = new Dictionary<(int Owner, T7Walk.Registration Registration), (T7TextureComboFallout Fallout, T7TextureComboFallout.SubAsset Sub)>();
+        var headers = new SortedSet<long>();
+        foreach (T7TextureComboFallout fallout in context.Fallouts)
+        {
+            foreach (T7TextureComboFallout.SubAsset sub in fallout.SubAssets)
+            {
+                if (sub.Dropped)
+                    continue;
+                targets.TryAdd((fallout.AssetIndex, sub.Registration), (fallout, sub));
+                headers.Add(fallout.Asset.Reads[sub.FirstRead].FileOffset);
+            }
+        }
+
+        var emittedHeaders = new HashSet<long>();
+        var names = new HashSet<(int Type, string Name)>();
+        var seen = new HashSet<(int Owner, T7Walk.Registration Registration)>();
+        var pending = new Queue<(T7TextureComboFallout Fallout, T7TextureComboFallout.SubAsset Sub)>();
+
+        void ObserveSpan(T7WalkIndex source, long start, long size)
+        {
+            if (source != pc || size <= 0)
+                return;
+            foreach (long header in headers.GetViewBetween(start, checked(start + size - 1)))
+                emittedHeaders.Add(header);
+        }
+
+        void ObserveTarget(T7SourceTarget target)
+        {
+            if (target.Source != pc || context.Builder.NullFields.Contains((pc, target.ReferencingFileOffset)) ||
+                !pc.TryAliasRegistration(target.Address, out int owner, out T7Walk.Registration registration))
+                return;
+            var key = (owner, registration);
+            if (targets.TryGetValue(key, out var candidate) && seen.Add(key))
+                pending.Enqueue(candidate);
+        }
+
+        void Observe(T7OutputAsset output)
+        {
+            if (output.Main.Count > 0 && !string.IsNullOrEmpty(output.Name))
+                names.Add((output.Type, context.OutputName(output.Type, output.Name)));
+            if (output.HeaderTarget is T7SourceTarget headerTarget)
+                ObserveTarget(headerTarget);
+            foreach (T7Piece piece in output.Main.Concat(output.Deferred))
+            {
+                if (piece is T7CopyPiece copy)
+                {
+                    ObserveSpan(copy.Source, copy.FileOffset, copy.Size);
+                    if (copy.Source == pc)
+                    {
+                        foreach ((long field, T7PointerKind kind, T7BlockAddress target) in pc.PointersIn(copy.FileOffset, copy.Size))
+                            if (kind == T7PointerKind.PackedAlias)
+                                ObserveTarget(new T7SourceTarget(pc, target, field));
+                    }
+                }
+                else if (piece is T7DataPiece data)
+                {
+                    if (data.Source != null && data.Spans != null)
+                        foreach (T7PieceSpan span in data.Spans)
+                            ObserveSpan(data.Source, span.SourceOffset, span.Size);
+                    foreach (T7Fixup fixup in data.Fixups)
+                        if (fixup.Target is T7SourceTarget source)
+                            ObserveTarget(source);
+                }
+            }
+        }
+
+        // Inspect actual emitted references, rather than every pointer from the
+        // discarded PC texture combo. An unreferenced stripped asset stays out.
+        foreach (T7OutputAsset? output in outputs)
+            if (output != null)
+                Observe(output);
+
+        while (pending.TryDequeue(out var target))
+        {
+            var (fallout, sub) = target;
+            if (emittedHeaders.Contains(fallout.Asset.Reads[sub.FirstRead].FileOffset) ||
+                names.Contains((sub.Type, context.OutputName(sub.Type, sub.Name))))
+                continue;
+            var output = new T7OutputAsset {
+                Type = sub.Type, Name = sub.Name, HeaderMarker = ulong.MaxValue,
+                Origin = $"re-homed alias from texturecombo '{fallout.Asset.Name}'",
+            };
+            try
+            {
+                var rewrite = new T7AssetRewrite(context, fallout.Asset, output, sub.FirstRead);
+                ConvertSubAsset(context, rewrite, sub);
+                rewrite.FinishAt(sub.EndRead);
+                if (output.Main.Count == 0)
+                    throw new InvalidDataException("nested converter emitted no main data");
+                additions.Add(output);
+                // Converted nested assets can themselves reference another alias.
+                // The seen set bounds this closure to the input registrations.
+                Observe(output);
+            }
+            catch (Exception error) when (error is InvalidDataException or InvalidOperationException or IOException)
+            {
+                problems.Add($"cannot re-home alias {T7AssetTypes.Name(sub.Type)} '{sub.Name}' out of the texturecombo: {error.Message}");
+            }
+        }
+        return additions;
     }
 
     private static bool TryRehome(T7PortContext context, long cell, T7OutputAsset output, out string? problem)
