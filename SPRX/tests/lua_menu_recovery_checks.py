@@ -97,8 +97,7 @@ assert(#BO3CustomsChosenMods==1 and BO3CustomsChosenMods[1]=="ds4c" and UI.pendi
 -- must not undo a more recent request.
 engine.SetDvar=function(name,value) writes=writes+1 end
 UI.SetChosen=function(list) BO3CustomsChosenMods=list end
-UI.Choose(menu,0,"!off")
-UI.SetChosen({})
+UI.Unload(menu,0)
 UI.Applied("!off",-1,"unsupported")
 assert(BO3CustomsChosenMods[1]=="ds4c" and UI.pending==nil and recoveryPopups==1)
 UI.Choose(menu,0,"ds4c")
@@ -107,6 +106,20 @@ UI.Applied("ds4c",-1,"stale")
 assert(UI.pending ~= nil and UI.pending.request=="!off")
 UI.Applied("!off",0,"off")
 assert(UI.pending==nil)
+-- The current SPRX publishes a fresh authoritative selection before Applied.
+BO3CustomsChosenMods={"ds4c"}
+UI.Toggle(menu,0,"extra")
+UI.Toggle(menu,0,"another")
+local authoritative={"ds4c"}
+BO3CustomsChosenMods=authoritative
+UI.Applied("ds4c,extra,another",-1,"unsupported")
+assert(BO3CustomsChosenMods==authoritative, "rejection must not overwrite the native published selection")
+-- Older providers without a fresh publication must restore the original
+-- confirmed stack, not an earlier optimistic request that was never applied.
+UI.Toggle(menu,0,"extra")
+UI.Toggle(menu,0,"another")
+UI.Applied("ds4c,extra,another",-1,"unsupported")
+assert(#BO3CustomsChosenMods==1 and BO3CustomsChosenMods[1]=="ds4c", "rollback restored an unconfirmed stack")
 print("PASS: unload routes only owned menus, delegates other contexts, protects host choices and preserves selection on native request failure")
 '''
 subprocess.run([lua, "-"], input=mod_fixture, text=True, cwd=root, check=True)
@@ -320,6 +333,9 @@ assert(custom.zm_backrooms==mapsTable.zm_backrooms and custom["123456789"]==nil 
   custom.zm_shared_a==mapsTable.zm_shared_a and custom.zm_shared_b==mapsTable.zm_shared_b and
   custom.catalog_ambiguous==nil,
   "Customs must keep installed rows once and omit unresolved aliases")
+assert(ExistingCatalogEntry({zm_shared_a=mapsTable.zm_shared_a}, BO3CustomMaps[4])==nil,
+  "a distinct installed map sharing a title must not be treated as already present")
+assert(ExistingCatalogEntry(mapsTable,BO3CustomMaps[4])==mapsTable.zm_shared_b)
 print("PASS: catalog aliases stay out of Standard, canonical maps appear once, and ambiguous aliases fail closed")
 '''
 subprocess.run([lua, "-"], input=catalog_fixture, text=True, cwd=root, check=True)
@@ -584,3 +600,20 @@ assert(r==0.5 and g==0.6 and b==0.7)
 print("PASS: incomplete optional accent colors use complete fallback RGB")
 '''
 subprocess.run([lua, "-"], input=color_fixture, text=True, cwd=root, check=True)
+
+# The native GDT getter may return the current table object.
+refresh_fixture = r'''
+local Tabs={injectedMaps={}}
+local function CatalogCustom(id) return id=="custom" end
+'''+section(maps,"local function RefreshOwnedMapTable(","function Tabs.Refreshed(")+r'''
+local stock={name="stock"}
+local custom={name="custom"}
+local current={stock=stock,custom=custom}
+assert(RefreshOwnedMapTable(current,current))
+assert(current.stock==stock and current.custom==custom, "same-table refresh erased stock metadata")
+local replacement={newstock={name="new"}}
+assert(RefreshOwnedMapTable(current,replacement))
+assert(current.stock==nil and current.newstock==replacement.newstock and current.custom==custom)
+print("PASS: in-place map refresh retains stock and provider metadata")
+'''
+subprocess.run([lua,"-"],input=refresh_fixture,text=True,cwd=root,check=True)
