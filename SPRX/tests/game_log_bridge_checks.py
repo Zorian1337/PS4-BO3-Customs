@@ -22,7 +22,7 @@ prefix = r'''
 #include <vector>
 static std::vector<std::string> lines;
 static bool inLevel=false;
-static bool transitionBusy=false;
+static bool transitionBusy=false, busyOnLock=false;
 static bool T7Maps_UiTransitionBusy() { return transitionBusy; }
 static bool T7Maps_InLevel() { return inLevel; }
 namespace T7Lua {
@@ -47,7 +47,7 @@ static bool RunLua(const char* script,const char*)
     return true;
 }
 static bool InMenus() { return menus; }
-static bool UiTryLock() { if (!lockAvailable) return false; ++lockDepth; return true; }
+static bool UiTryLock() { if (!lockAvailable) return false; ++lockDepth; if(busyOnLock) transitionBusy=true; return true; }
 static bool UiUp() { return uiReady; }
 static void UiUnlock() { assert(lockDepth>0); --lockDepth; }
 static void AddPcUtil() { ++pcUpdates; }
@@ -96,7 +96,12 @@ int main()
     assert(g_menuInitPending && g_ticks==ticks && pcUpdates==updates && menuInjections==injections);
     transitionBusy=false; T7Lua_Tick();
     assert(g_menuInitPending && menuChecks==checks); // Retry after the UI lock becomes available.
-    uiReady=true; lockAvailable=true; T7Lua_Tick();
+    uiReady=true; lockAvailable=true; busyOnLock=true;
+    const auto beforeLockUpdates=pcUpdates;
+    T7Lua_Tick();
+    assert(g_menuInitPending && !g_forceInject && menuChecks==checks && !lockDepth);
+    assert(pcUpdates==beforeLockUpdates && menuInjections==injections);
+    busyOnLock=false; transitionBusy=false; T7Lua_Tick();
     assert(!g_menuInitPending && !g_forceInject && pcUpdates==updates+1 && menuChecks==checks+1 && !lockDepth);
     assert(menuInjections==injections+1);
     puts("PASS: pending message ordering, Lua failure, in-match/no-UI capture and menu routing");
