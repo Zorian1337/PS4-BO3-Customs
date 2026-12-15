@@ -1,4 +1,4 @@
-name: Lua console test package
+name: Lua console recovery package
 on:
   push:
     branches: [test-package/lua-a8d6b57]
@@ -9,17 +9,40 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-      - name: Verify exact tested Lua blobs
+        with:
+          ref: 71bcf5cd6cb334b28f79f3476ded3e3f98c15ef1
+      - name: Recover full existing companion folders
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          test "$(git hash-object Lua/ui_scripts/mods.lua)" = e56db90f90241bbbff2adff806b158e172c66be7
-          test "$(git hash-object Lua/ui_scripts/mapselect.lua)" = ac184951dc2c0c5970c48f9855e1ed83e5d62ca1
-          mkdir -p package/BO3-Customs/ui_scripts
-          cp Lua/ui_scripts/mods.lua Lua/ui_scripts/mapselect.lua package/BO3-Customs/ui_scripts/
+          gh release download dev35-debug-experimental-fe99b010f665 --repo "$GITHUB_REPOSITORY" --pattern Console.zip --dir "$RUNNER_TEMP"
+          echo "81c296a92dd5c3c98f15f06eab4258171c67951b63ac5cf928767551fff96094  $RUNNER_TEMP/Console.zip" | sha256sum -c -
+          python3 - <<'PY'
+          import os, zipfile, pathlib, shutil
+          root = pathlib.Path("package")
+          with zipfile.ZipFile(pathlib.Path(os.environ["RUNNER_TEMP"])/"Console.zip") as z:
+              for item in z.infolist():
+                  p = pathlib.PurePosixPath(item.filename)
+                  if item.is_dir() or len(p.parts)<3 or p.parts[:2] not in (("BO3-Customs","lui"),("BO3-Customs","ui_scripts")):
+                      continue
+                  if ".." in p.parts or p.is_absolute():
+                      raise ValueError(p)
+                  target=root.joinpath(*p.parts)
+                  target.parent.mkdir(parents=True,exist_ok=True)
+                  target.write_bytes(z.read(item))
+          dest=root/"BO3-Customs"/"ui_scripts"
+          for name in ("mods.lua","mapselect.lua"):
+              shutil.copyfile(pathlib.Path("Lua/ui_scripts")/name,dest/name)
+          assert (dest/"maptable.lua").stat().st_size>0
+          assert len(list(dest.rglob("*.lua")))==7
+          assert len(list((root/"BO3-Customs/lui").rglob("*.lua")))==39
+          print("Verified 7 UI scripts and 39 LUI files, including maptable.lua.")
+          PY
+          test "$(git hash-object package/BO3-Customs/ui_scripts/mods.lua)" = ab6a46388abdeb8e0611c5c75e01a06b0dc387ea
+          test "$(git hash-object package/BO3-Customs/ui_scripts/mapselect.lua)" = 45f1ffd3bab492f6e65a4d5a7bd8aa06b9705d44
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: BO3-Customs-Lua-a8d6b57
+          name: BO3-Customs-full-Lua-recovery
           path: package/
           if-no-files-found: error
           retention-days: 14
-
-# Packaging only: no SPRX build or release.
