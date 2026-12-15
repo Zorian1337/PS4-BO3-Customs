@@ -2341,11 +2341,20 @@ static std::atomic<size_t> g_retainedLuaMapRequest{0};
 // load companion scripts, PNGs and other transient frontend data.
 static void* AllocateRetainedLua(size_t bytes)
 {
+    if (bytes > SIZE_MAX - 15)
+        return nullptr;
     bytes = (bytes + 15) & ~(size_t)15;
+
+    // Retained chunks may be referenced by the VM for the process lifetime.
+    // Reuse untouched tails in every block; never move or free existing chunks.
     RetainedLuaBlock* block = g_retainedLuaBlocks;
-    if (!block || bytes > block->size - block->used)
+    while (block && (block->used > block->size || bytes > block->size - block->used))
+        block = block->next;
+    if (!block)
     {
         const size_t header = (sizeof(RetainedLuaBlock) + 15) & ~(size_t)15;
+        if (bytes > SIZE_MAX - header - 0x3FFF)
+            return nullptr;
         const size_t required = (header + bytes + 0x3FFF) & ~(size_t)0x3FFF;
         const size_t mapped = g_retainedLuaMapped.load(std::memory_order_relaxed);
         if (mapped > kRetainedLuaBudget || required > kRetainedLuaBudget - mapped)
@@ -3196,6 +3205,7 @@ static void AddPcUtil();
 static std::atomic<bool> g_menuInitPending{false};
 static std::atomic<uintptr_t> g_completedMainState{0};
 static std::atomic<uint32_t> g_frontendGeneration{0};
+static std::atomic<uint64_t> g_frontendErrorEpoch{0};
 // Once the stock/mod frontend probe reports a broken menu graph, do not keep
 // injecting compatibility scripts into the same failed Lua state. A later
 // frontend generation clears this latch and gets a clean retry.
@@ -3299,9 +3309,16 @@ static uint64_t AddMenu_h(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, ui
 {
     const char* const menu = (const char*)a2;
     const bool main = menu && RangeReadable(a2, 5) && strcmp(menu, "main") == 0 && InMenus();
+    const uintptr_t state = main ? *(const uintptr_t*)(g_base + kLuaState) : 0;
+    const uint32_t generation = g_frontendGeneration.load(std::memory_order_acquire);
+    const uint64_t errorEpoch = g_frontendErrorEpoch.load(std::memory_order_acquire);
     const uint64_t result =
         ((Passthrough_t)g_addMenuOriginal)(a1, a2, a3, a4, a5, a6, x0, x1, x2, x3, x4, x5, x6, x7);
-    if (main)
+    // Native AddMenu can reenter error handling or rebuild the frontend. A
+    // completion from that older/failed call is not a recovery observation.
+    if (main && state && state == *(const uintptr_t*)(g_base + kLuaState) &&
+        generation == g_frontendGeneration.load(std::memory_order_acquire) &&
+        errorEpoch == g_frontendErrorEpoch.load(std::memory_order_acquire))
     {
         const bool recovering = g_frontendInjectionBlocked.exchange(false, std::memory_order_acq_rel);
         if (recovering)
@@ -3314,7 +3331,7 @@ static uint64_t AddMenu_h(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, ui
             T7Log_Write("[Lua] main menu registered after a UI error; retrying compatibility injection");
         }
         T7Maps_MenusBuilt();
-        g_completedMainState.store(*(const uintptr_t*)(g_base + kLuaState), std::memory_order_release);
+        g_completedMainState.store(state, std::memory_order_release);
         g_menuInitPending = true;
     }
     return result;
@@ -3562,6 +3579,9 @@ void T7Lua_OnUiLuaError(uintptr_t state)
         T7Maps_InLevel() || !T7Maps_UsingMods())
         return;
 
+    // Even a repeated error while already blocked invalidates an in-flight
+    // native AddMenu completion. Preserve the existing one-time error logging.
+    g_frontendErrorEpoch.fetch_add(1, std::memory_order_acq_rel);
     bool expected = false;
 
     if (!g_frontendInjectionBlocked.compare_exchange_strong(expected, true, std::memory_order_acq_rel))
