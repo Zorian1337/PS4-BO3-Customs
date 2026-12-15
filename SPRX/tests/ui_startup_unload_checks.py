@@ -23,7 +23,10 @@ fixture=r'''
 #include <string>
 #include <cstdio>
 static bool inLevel=false,uiReady=true,locked=false,menuExists=false;
-static unsigned probes=0,recoveries=0;
+static unsigned probes=0,recoveries=0, unlocks=0;
+static bool busy=false, busyOnLock=false;
+[[maybe_unused]] static bool T7Maps_UiTransitionBusy(){return busy;}
+static int probeEvent=0;
 static bool usingMods=false;
 static unsigned builtMenus=0;
 static bool T7Maps_UsingMods(){return usingMods;}
@@ -54,10 +57,14 @@ static uintptr_t g_pcUtilState=0,g_mouseState=0;
 static const char* k_menusProbeLua="probe";
 static void T7Log_Write(const char*, ...){}
 static bool UiUp(){return uiReady;}
-static bool UiTryLock(){return !locked;}
-static void UiUnlock(){}
+static bool UiTryLock(){if(locked) return false; if(busyOnLock) busy=true; return true;}
+static void UiUnlock(){++unlocks;}
 static void SetDvar(const char*,const char*){}
-static bool RunLuaOn(uintptr_t,const char*,const char*){++probes;return true;}
+static bool RunLuaOn(uintptr_t,const char*,const char*){++probes;
+ if(probeEvent==1) T7Lua_OnUiLuaError(state);
+ if(probeEvent==2) T7Lua_FrontendWillLoad();
+ if(probeEvent==3) state+=16;
+ return true;}
 static uintptr_t FindDvar(const char*){return 1;}
 static const char* DvarText(uintptr_t){return menuExists?"1":"2";}
 GATE
@@ -163,6 +170,24 @@ int main(){
  assert(AddMenu_h(17,(uint64_t)mainName,0,0,0,0,1.25,2,3,4,5,6,7,8)==0xC0FFEE);
  assert(!g_frontendInjectionBlocked && g_completedMainState==state && g_menuInitPending && builtMenus==2);
  puts("PASS: main registration does not clear reentrant errors or publish stale generation readiness");
+ // A transition can start while acquiring the lock, before the late-start probe.
+ T7Lua_FrontendWillLoad(); menuExists=true;
+ for(int i=0;i<29;++i)assert(!FrontendReadyForInjection());
+ before=probes; const auto beforeUnlock=unlocks; busyOnLock=true;
+ assert(!FrontendReadyForInjection() && probes==before && unlocks==beforeUnlock+1);
+ busyOnLock=false;busy=false;
+ for(int i=0;i<29;++i)assert(!FrontendReadyForInjection());
+ assert(FrontendReadyForInjection() && probes==before+1);
+ // A probe can itself invoke native UI errors or replace its generation/state.
+ for(int event=1;event<=3;++event){
+    T7Lua_FrontendWillLoad(); probeEvent=event;
+    for(int i=0;i<29;++i)assert(!FrontendReadyForInjection());
+    assert(!FrontendReadyForInjection() && !g_completedMainState);
+ }
+ probeEvent=0; T7Lua_FrontendWillLoad();
+ for(int i=0;i<29;++i)assert(!FrontendReadyForInjection());
+ assert(FrontendReadyForInjection() && g_completedMainState==state);
+ puts("PASS: startup probe defers busy transitions and rejects reentrant error/state changes");
  g_frontendInjectionBlocked=false;inLevel=true;T7Lua_OnUiLuaError(state);assert(!g_frontendInjectionBlocked);inLevel=false;
  assert(Frame_h(17,2,3,4,5,6,1.25,2,3,4,5,6,7,8)==0xDEADBEEF);
  assert(order=="MSBNL");
