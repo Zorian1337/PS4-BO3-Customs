@@ -95,7 +95,7 @@ template<class T> static void Set(size_t offset,T value) { memcpy(memory+offset,
 static std::atomic<uint64_t> g_levelStart{0};
 static std::atomic<uint32_t> g_levelFrames{0};
 static std::atomic<bool> g_usermapLevel{true},g_poolsWanted{false};
-static bool g_inLevel=true;
+static std::atomic<bool> g_inLevel{true};
 constexpr uint32_t kStallRounds=3,kStallArmFrames=120;
 constexpr uint64_t kLoadStallUs=20000000,kStallUs=4000000,kStallGapUs=5000000;
 static uint64_t mockNow=0;
