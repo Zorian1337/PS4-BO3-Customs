@@ -184,12 +184,33 @@ int main() {
     auto changed=reinterpret_cast<const RawFileAsset*>(RetainModLua("ui/test.lua",reinterpret_cast<uint64_t>(&replacement)));
     assert(changed!=saved && changed->buffer[20]==42 && saved->buffer[20]==0);
     assert(g_retainedLuaCount==2); // New bytes at a reused source address remain distinct.
+    // Nonblocking retention deliberately rejects contended lookups. Check every
+    // result, including the immutable failure asset, rather than assuming all
+    // concurrent requests can succeed on the first try.
     std::atomic<bool> start{false}; std::vector<std::thread> workers;
+    std::atomic<unsigned> rejected{0}, accepted{0};
+    std::atomic<uintptr_t> published{0};
+    const auto failuresBeforeParallel=g_retainedLuaFailures.load();
     for(int i=0;i<12;++i) workers.emplace_back([&]{
         while(!start.load()) std::this_thread::yield();
-        for(int j=0;j<100;++j) RetainModLua("ui/parallel.lua",reinterpret_cast<uint64_t>(&replacement));
+        for(int j=0;j<100;++j) {
+            const auto result=RetainModLua("ui/parallel.lua",reinterpret_cast<uint64_t>(&replacement));
+            const auto* asset=reinterpret_cast<const RawFileAsset*>(result);
+            assert(asset && asset!=&replacement);
+            if(asset->buffer==reinterpret_cast<const char*>(kLuaRetentionFailure)) {
+                ++rejected;
+            } else {
+                uintptr_t expected=0;
+                if(!published.compare_exchange_strong(expected,result)) assert(expected==result);
+                assert(asset->buffer[20]==42);
+                ++accepted;
+            }
+        }
     });
     start=true; for(auto& thread:workers) thread.join();
+    assert(accepted+rejected==1200 && accepted>0);
+    assert(g_retainedLuaFailures.load()==failuresBeforeParallel+rejected.load());
+    assert(RetainModLua("ui/parallel.lua",reinterpret_cast<uint64_t>(&replacement))==published.load());
     assert(g_retainedLuaCount==3);
     // Distinct mod assets with identical bytecode must share immutable bytes,
     // while their lookup headers and names remain independent.
@@ -223,7 +244,7 @@ int main() {
     assert(RetainModLua(text.name,reinterpret_cast<uint64_t>(&text))==reinterpret_cast<uint64_t>(&text));
     RawFileAsset shortText{"ui/short.lua",2,0,"--"};
     assert(RetainModLua(shortText.name,reinterpret_cast<uint64_t>(&shortText))==reinterpret_cast<uint64_t>(&shortText));
-    assert(g_retainedLuaFailures==0);
+    assert(g_retainedLuaFailures.load()==failuresBeforeParallel+rejected.load());
 
     failAllocation=true;
     g_retainedLuaBlocks->used=g_retainedLuaBlocks->size; // Force another slab.
