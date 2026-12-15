@@ -19,7 +19,7 @@ def run(name, code):
         binary = Path(directory) / "fixture"
         source.write_text(code, encoding="utf-8")
         subprocess.run([os.environ.get("CXX", "g++"), "-std=c++20", "-Wall", "-Wextra", "-Werror",
-                        "-pthread", "-fsanitize=address,undefined", "-I", str(ROOT),
+                        "-pthread", "-fsanitize=address,undefined", "-no-pie", "-I", str(ROOT),
                         str(source), "-o", str(binary)], check=True)
         subprocess.run([str(binary)], check=True, timeout=30)
 
@@ -44,7 +44,8 @@ using ScePthread = pthread_t;
 }
 [[maybe_unused]] static int scePthreadDetach(ScePthread thread) { return pthread_detach(thread); }
 bool T7Config_Save(const char* section, bool (*owns)(const char*), const char* lines);
-constexpr int SCE_KERNEL_O_RDONLY=0, SCE_KERNEL_O_WRONLY=1, SCE_KERNEL_O_CREAT=512;
+[[maybe_unused]] constexpr int SCE_KERNEL_O_RDONLY=0;
+constexpr int SCE_KERNEL_O_WRONLY=1, SCE_KERNEL_O_CREAT=512;
 constexpr int SCE_KERNEL_O_TRUNC=1024, SCE_KERNEL_O_APPEND=8;
 static std::map<std::string, std::string> files;
 struct Open { std::string path; size_t at; };
@@ -219,7 +220,25 @@ int main() {
     ResetFiles(); files["/target"]="previous"; files["/target.part"]="new";
     Entry entry{3,-1,true,"workshop.ff"}; body.clear();
     assert(Fetch(link,0,entry,"/target",buffer) && files["/target"]=="new");
-    std::puts("PASS: share numeric/path/aggregate bounds, partial writes and failed replacement preservation");
+    // A newly acquired mod may have leftovers from another host/version.
+    // Same-sized final files and abandoned partials are not content identities.
+    Entry mod{3,0,true,"zm_mod.ff"};
+    for (const char* part : {"", "o", "old"}) {
+        ResetFiles(); files["/target"]="old";
+        if (*part) files["/target.part"]=part;
+        body="new";
+        assert(Fetch(link,0,mod,"/target",buffer));
+        assert(files["/target"]=="new" && body.empty() && renames==1);
+    }
+    ResetFiles(); files["/target"]="previous"; files["/target.part"]="old"; body="new"; failWrite=true;
+    assert(!Fetch(link,0,mod,"/target",buffer) && files["/target"]=="previous" && handles.empty());
+    for (const char* part : {"o", "old"}) {
+        ResetFiles(); files["/target.part"]=part; body="new";
+        assert(Fetch(link,0,mod,"/target",buffer) && files["/target"]=="new" && body.empty());
+    }
+    ResetFiles(); files["/target"]="previous"; body="new"; failStat=true;
+    assert(!Fetch(link,0,mod,"/target",buffer) && files["/target"]=="previous" && handles.empty());
+    std::puts("PASS: share numeric/path/aggregate bounds, partial writes, failed replacement preservation, fresh mod content");
 }
 '''
 # The manifest output buffer is separate from the map-name buffer.
