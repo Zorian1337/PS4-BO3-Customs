@@ -5,6 +5,11 @@ class PublicationChecks(unittest.TestCase):
  def test_range_audit_covers_full_pr_diff(self):self.assertEqual(audit_diff_args('base-sha','head-sha'),['diff','--no-renames','--name-status','base-sha...head-sha'])
  def test_source_allowed(self):
   for name in ('SPRX/t7_lua.cpp','Lua/ui_scripts/mods.lua','docs/DEVELOPMENT.md','tools/console_diagnostics/report.py','RESUME.md'):self.assertIsNone(path_issue(name))
+ def test_converter_source_scope(self):
+  for name in ('Tool/Porter/src/FFPorter.Core.T7/Port/T7ZonePort.cs','Tool/Porter/tests/FFPorter.Checks/Fidelity.cs','Tool/Porter/tests/README.md'):
+   self.assertIsNone(path_issue(name),name)
+  for name in ('Tool/Porter/src/FFPorter.Core.T7/private/notes.cs','Tool/Porter/tests/FFPorter.Checks/eboot.cs','Tool/Porter/tests/FFPorter.Checks/game.ff','Tool/Porter/tests/FFPorter.Checks/bin/test.cs','Tool/Porter/src/FFPorter.Core.T7/obj/gen.cs','Tool/Porter/src/FFPorter.Core.T7/example.txt','Tool/unrelated.cs','Tool/Porter/tests/other.md','Tool/Porter/tests/private/README.md'):
+   self.assertIsNotNone(path_issue(name),name)
  def test_artifacts_rejected(self):
   for name in ('Releases/plugin.sprx','build/native.elf','reports/log.txt','private/notes.md','research/reconstruction.md','.local/session.json','Lua/menu.luac','SPRX/payload.bin','../file.cpp','Tool/unrelated.cs'):self.assertIsNotNone(path_issue(name),name)
  def test_secrets_and_personal_paths(self):
