@@ -5515,6 +5515,35 @@ static void TraceMapFastfilePreflight(const char* level)
 }
 #endif
 
+static void TraceAssetRegistryState(const char* when)
+{
+#ifdef _DEBUG
+    // Verified against the PS4 ELF: the allocator loads the shared head and
+    // updates the allocated/high-water counters at these RIP-relative sites.
+    constexpr uintptr_t headCheck = 0x8583D4;
+    constexpr uintptr_t countCheck = 0x8583FA;
+    constexpr uintptr_t countsAt = 0x5D26720;
+    static const uint8_t headSignature[] = { 0x4C, 0x8B, 0x3D, 0x3D, 0xE3, 0x4C, 0x05, 0x4D, 0x85, 0xFF };
+    static const uint8_t countSignature[] = { 0x8B, 0x05, 0x20, 0xE3, 0x4C, 0x05, 0x8B, 0x0D, 0x1E, 0xE3, 0x4C, 0x05,
+        0xFF, 0xC0, 0x39, 0xC8, 0x89, 0x05, 0x10, 0xE3, 0x4C, 0x05, 0x0F, 0x4C, 0xC1, 0x89, 0x05, 0x0B, 0xE3, 0x4C, 0x05 };
+    if (!g_base || !RangeReadable(g_base + headCheck, sizeof(headSignature)) ||
+        memcmp((const void*)(g_base + headCheck), headSignature, sizeof(headSignature)) != 0 ||
+        !RangeReadable(g_base + countCheck, sizeof(countSignature)) ||
+        memcmp((const void*)(g_base + countCheck), countSignature, sizeof(countSignature)) != 0 ||
+        !RangeReadable(g_base + countsAt, 2 * sizeof(uint32_t)))
+        return;
+    uint32_t counts[2];
+    memcpy(counts, (const void*)(g_base + countsAt), sizeof(counts));
+    // These are observational counters; native workers can change them while
+    // sampling. Do not use them to gate loading, infer free-list ownership, or
+    // decide that a reserve mapping is safe.
+    T7Log_Write("[AssetRegistry] %s: allocated=%u high-water=%u stock-slots=%d",
+                when ? when : "snapshot", counts[0], counts[1], kAssetHashSize);
+#else
+    (void)when;
+#endif
+}
+
 static void TraceBgCacheState(const char* when)
 {
 #ifdef _DEBUG
@@ -5540,6 +5569,7 @@ static void TraceModTransition(const char* when, const char* level)
 {
 #ifdef _DEBUG
     if (!g_base) return;
+    TraceAssetRegistryState(when);
     TraceBgCacheState(when);
     if (level && strcmp(level, "core_frontend") != 0 && strcmp(when, "before level zones") == 0)
         TraceMapFastfilePreflight(level);
