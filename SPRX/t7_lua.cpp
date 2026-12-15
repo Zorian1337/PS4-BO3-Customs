@@ -3228,27 +3228,32 @@ static void CheckMenus()
     if (!UiUp() || !UiTryLock())
         return;
 
-    if (T7Maps_UiTransitionBusy())
-    {
-        UiUnlock();
-        return;
-    }
+    const uintptr_t state = *(const uintptr_t*)(g_base + kLuaState);
+    const uint32_t generation = g_frontendGeneration.load(std::memory_order_acquire);
+    const uint64_t errorEpoch = g_frontendErrorEpoch.load(std::memory_order_acquire);
+    const auto current = [&]() {
+        return state && UiUp() && !T7Maps_UiTransitionBusy() &&
+               state == *(const uintptr_t*)(g_base + kLuaState) &&
+               generation == g_frontendGeneration.load(std::memory_order_acquire) &&
+               errorEpoch == g_frontendErrorEpoch.load(std::memory_order_acquire) &&
+               !g_frontendInjectionBlocked.load(std::memory_order_acquire);
+    };
 
-    bool broken = false;
+    if (!current()) { UiUnlock(); return; }
 
-    if (UiUp())
-    {
-        SetDvar("bo3customs_menus", "0");
-        RunLua(k_menusProbeLua, "=bo3customs_menus_probe");
-
-        const uintptr_t dvar = FindDvar("bo3customs_menus");
-        const char* const text = dvar ? DvarText(dvar) : nullptr;
-        broken = text && atoi(text) == 2;
-    }
+    // Native Dvar and Lua calls can reenter a frontend teardown/error. Never
+    // diagnose a new UI generation using results from the previous VM.
+    SetDvar("bo3customs_menus", "0");
+    if (!current()) { UiUnlock(); return; }
+    const bool probed = RunLua(k_menusProbeLua, "=bo3customs_menus_probe");
+    if (!current()) { UiUnlock(); return; }
+    const uintptr_t dvar = FindDvar("bo3customs_menus");
+    if (!current()) { UiUnlock(); return; }
+    const char* const text = dvar ? DvarText(dvar) : nullptr;
+    const bool broken = probed && text && atoi(text) == 2 && current();
 
     UiUnlock();
-
-    if (broken)
+    if (broken && current())
         T7Maps_MenusBroken();
 }
 

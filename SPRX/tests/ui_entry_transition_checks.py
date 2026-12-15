@@ -13,7 +13,9 @@ def body(marker):
 helpers = '\n'.join(body(m) for m in markers)
 trace = body('void T7Lua_TraceState(')
 fixture = r'''
+#include <atomic>
 #include <cassert>
+#include <cstring>
 #include <cstdint>
 #include <cstdlib>
 #include <cstdio>
@@ -24,6 +26,10 @@ struct T7ShareStatus { const char *title="", *name="", *detail="", *file="", *sp
 static bool busy=false, busyOnLock=false, ready=true, lockAvailable=true;
 static int depth=0, locks=0, unlocks=0, luaCalls=0, dvars=0, traces=0, menusBroken=0, handlers=0;
 static uintptr_t state=0x1234, g_base=(uintptr_t)&state, g_pcUtilState=0, g_mouseState=0;
+static std::atomic<uint32_t> g_frontendGeneration{0};
+static std::atomic<uint64_t> g_frontendErrorEpoch{0};
+static std::atomic<bool> g_frontendInjectionBlocked{false};
+static int probeReentry=0;
 constexpr uintptr_t kLuaState=0,kCurrentMap=0;
 static uint32_t g_ticks=30;static bool g_forceInject=false;
 [[maybe_unused]] static bool T7Maps_UiTransitionBusy(){return busy;}
@@ -34,7 +40,15 @@ static bool T7Share_Status(T7ShareStatus*){return true;}
 static bool T7Maps_InLevel(){return false;}
 static bool DvarOn(const char*){return false;}
 static void SetDvar(const char*,const char*){++dvars;}
-static bool RunLua(const char*,const char*){assert(depth==1);++luaCalls;return true;}
+static bool RunLua(const char*,const char* chunk){
+    assert(depth==1);++luaCalls;
+    if(std::strcmp(chunk,"=bo3customs_menus_probe")==0){
+        if(probeReentry==1)g_frontendGeneration.fetch_add(1);
+        if(probeReentry==2)g_frontendErrorEpoch.fetch_add(1);
+        if(probeReentry==3)state+=16;
+    }
+    return true;
+}
 static void T7Share_Cancel(){}
 static void AppendLuaFormat(char*,size_t,size_t*,const char*,...){}
 static void AppendQuoted(char*,size_t,size_t*,const char*){}
@@ -75,6 +89,15 @@ int main(){
     busy=false;busyOnLock=false;T7Lua_TraceState("test");assert(traces==old+1 && locks==unlocks);
     lockAvailable=false;const auto before=luaCalls;for(auto fn:{ShowShare,InjectScripts,CheckMenus,AddPcUtil})fn();
     T7Lua_TraceState("test");assert(luaCalls==before && traces==old+1 && depth==0);
+    lockAvailable=true;busy=false;
+    const auto beforeBroken=menusBroken;
+    for(int event=1;event<=3;++event){
+        probeReentry=event;const auto previousState=state;
+        CheckMenus();assert(menusBroken==beforeBroken);
+        state=previousState;g_frontendInjectionBlocked=false;
+    }
+    probeReentry=0;CheckMenus();assert(menusBroken==beforeBroken+1);
+    std::puts("PASS: reentrant frontend generation/error/state changes cannot report an obsolete broken menu");
     std::puts("PASS: five UI entry points defer queued transitions, preserve lock balance and resume when safe");
 }
 '''

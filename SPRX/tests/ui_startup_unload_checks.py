@@ -7,6 +7,7 @@ maps=(root/'t7_maps.cpp').read_text()
 main=(root/'main.cpp').read_text()
 def section(s,a,b): return s[s.index(a):s.index(b,s.index(a))]
 gate=section(lua,'static bool FrontendReadyForInjection()','static void HookAddMenu()')
+check_menus=section(lua,'static void CheckMenus()','static uint64_t Require_h(')
 reset=section(lua,'void T7Lua_FrontendWillLoad()','void T7Lua_OnUiLuaError(')
 ui_error=section(lua,'void T7Lua_OnUiLuaError(','void T7Lua_Tick()')
 owner=section(maps,'bool T7Maps_NeedsLuaRetention(','bool T7Maps_UiTransitionBusy()')
@@ -55,6 +56,13 @@ static std::atomic<bool> g_frontendInjectionBlocked{false};
 static std::atomic<bool> g_menuInitPending{false};
 static uintptr_t g_pcUtilState=0,g_mouseState=0;
 static const char* k_menusProbeLua="probe";
+static int checkEvent=0;
+static bool RunLua(const char*,const char*){
+    if(checkEvent==1)g_frontendGeneration.fetch_add(1);
+    if(checkEvent==2){g_frontendErrorEpoch.fetch_add(1);g_frontendInjectionBlocked=true;}
+    if(checkEvent==3)state+=16;
+    return true;
+}
 static void T7Log_Write(const char*, ...){}
 static bool UiUp(){return uiReady;}
 static bool UiTryLock(){if(locked) return false; if(busyOnLock) busy=true; return true;}
@@ -76,6 +84,7 @@ static bool RunLuaOn(uintptr_t,const char*,const char*){++probes;
 static uintptr_t FindDvar(const char*){DvarTransition(2);return 1;}
 static const char* DvarText(uintptr_t){DvarTransition(3);return menuExists?"1":"2";}
 GATE
+CHECK_MENUS
 }
 RESET
 UI_ERROR
@@ -213,10 +222,22 @@ int main(){
  g_frontendInjectionBlocked=false;inLevel=true;T7Lua_OnUiLuaError(state);assert(!g_frontendInjectionBlocked);inLevel=false;
  assert(Frame_h(17,2,3,4,5,6,1.25,2,3,4,5,6,7,8)==0xDEADBEEF);
  assert(order=="MSBNL");
+ menuExists=false;usingMods=true;g_frontendInjectionBlocked=false;busy=false;
+ for(int event=1;event<=3;++event){
+    checkEvent=event;const auto beforeRecoveries=recoveries;
+    const auto savedState=state;
+    CheckMenus();
+    assert(recoveries==beforeRecoveries && "old menu probe cannot diagnose the next frontend");
+    state=savedState;g_frontendInjectionBlocked=false;
+ }
+ checkEvent=0;
+ const auto beforeNormal=recoveries;
+ CheckMenus();assert(recoveries==beforeNormal+1);
+ puts("PASS: menu diagnosis rejects reentrant state, generation and error changes");
  puts("PASS: delayed menu readiness, same-address frontend reset, late injection, conservative ownership, native-first Lua work and native result preservation");
 }
 '''
-for key,value in [('GATE',gate),('RESET',reset),('UI_ERROR',ui_error),('ADD_MENU',add_menu),('OWNER',owner),('FRAME',frame)]:fixture=fixture.replace(key,value)
+for key,value in [('GATE',gate),('CHECK_MENUS',check_menus),('RESET',reset),('UI_ERROR',ui_error),('ADD_MENU',add_menu),('OWNER',owner),('FRAME',frame)]:fixture=fixture.replace(key,value)
 with tempfile.TemporaryDirectory(prefix='bo3-startup-') as d:
  cpp=Path(d)/'test.cpp';exe=Path(d)/'test';cpp.write_text(fixture)
  subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-I',str(root),str(cpp),'-o',str(exe)],check=True)
