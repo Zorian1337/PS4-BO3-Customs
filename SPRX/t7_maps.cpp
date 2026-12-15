@@ -2243,14 +2243,16 @@ static void RenameStackAsset(uint64_t asset)
         return;
     }
 
-    if (g_stackCount < 2)
-        return;
-
+    // A mod loaded alone can become the prefix of an appended stack.
+    // Record its script families now, before a later mod can claim them.
     if (type == kScriptParseTree)
     {
         ClaimStackScript(header, index);
         return;
     }
+
+    if (g_stackCount < 2)
+        return;
 
     int parsed = -1;
     char inner[kNameMax];
