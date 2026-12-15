@@ -13,6 +13,7 @@ def extract(start, end):
 wait = extract('static void WaitForModZones(', 'static void TraceModTransition(')
 frame = extract('void T7Maps_FrameWork()', 'bool T7Maps_DllModLoaded()')
 busy = extract('bool T7Maps_UiTransitionBusy()', 'static_assert(T7Maps::kNameMax')
+prune = extract('static void PruneWaitZones()', 'static bool StackModReady(')
 # Extract new publication state if present, so the baseline compiles too.
 state = '\n'.join(line for line in source.splitlines() if line.startswith('constexpr uint8_t kUiZoneWait') or 'static std::atomic<uint8_t>     g_uiZoneWaitState' in line)
 fixture = r'''
@@ -23,7 +24,7 @@ fixture = r'''
 #include <cstring>
 #include <strings.h>
 namespace T7Maps {
-constexpr int kNameMax=56;
+constexpr int kNameMax=56, kMaxZoneCall=32;
 struct ZoneInfo {const char* name; int allocFlags; int freeFlags;};
 struct Entry {struct {char name[kNameMax];} mod;};
 static uintptr_t g_base=1;
@@ -67,6 +68,7 @@ static bool EqualsNoCase(const char* a,const char* b){
     return strcasecmp(a,b)==0;
 }
 WAIT_BODY
+PRUNE_BODY
 }
 FRAME_BODY
 BUSY_BODY
@@ -97,10 +99,28 @@ int main(){
     WaitForModZones(zones,2,0);g_inLevel=true;T7Maps_FrameWork();assert(!T7Maps_UiTransitionBusy());g_inLevel=false;
     g_frontendApplyPending=true;assert(T7Maps_UiTransitionBusy());g_frontendApplyPending=false;
     loading=true;assert(T7Maps_UiTransitionBusy());loading=false;
+    // Oversized and null producer requests must not read a single-element
+    // source array or disturb an established wait.
+    WaitForModZones(&another,1,0); assert(T7Maps_UiTransitionBusy());
+    const int previousCount=g_waitZoneCount;
+    WaitForModZones(&another,kMaxZoneCall+1,0);
+    WaitForModZones(nullptr,1,0);
+    WaitForModZones(&another,-1,0);
+    assert(g_waitZoneCount==previousCount && T7Maps_UiTransitionBusy());
+    // Corrupt counters may not cause an array overrun or false-ready result.
+    g_reloadHeld=true; allReady=true;
+    g_waitZoneCount=65; T7Maps_FrameWork(); assert(T7Maps_UiTransitionBusy());
+    g_waitZoneCount=-1; PruneWaitZones(); assert(g_waitZoneCount==-1);
+    T7Maps_FrameWork(); assert(T7Maps_UiTransitionBusy());
+    WaitForModZones(&another,1,0); assert(g_waitZoneCount==-1);
+    g_reloadHeld=false; now+=kModLoadWaitUs+1;
+    T7Maps_FrameWork(); assert(!g_reloadCheck && !T7Maps_UiTransitionBusy());
+    WaitForModZones(&another,1,0); assert(g_waitZoneCount==1 && T7Maps_UiTransitionBusy());
+    allReady=false; PruneWaitZones(); assert(g_waitZoneCount==0);
     g_base=0;assert(!T7Maps_UiTransitionBusy());
-    std::puts("PASS: queued producer, early frame, held overlay readiness, repeat request, timeout and native handoff");
+    std::puts("PASS: queued producer, early frame, held overlay readiness, repeat request, timeout, invalid counts and native handoff");
 }
-'''.replace('PUBLICATION_STATE', state).replace('WAIT_BODY', wait).replace('FRAME_BODY', frame).replace('BUSY_BODY', busy)
+'''.replace('PUBLICATION_STATE', state).replace('WAIT_BODY', wait).replace('PRUNE_BODY', prune).replace('FRAME_BODY', frame).replace('BUSY_BODY', busy)
 with tempfile.TemporaryDirectory(prefix='bo3-queued-ui-') as folder:
     cpp, exe = Path(folder)/'test.cpp', Path(folder)/'test'
     cpp.write_text(fixture)
