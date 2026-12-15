@@ -3355,8 +3355,28 @@ static bool FrontendReadyForInjection()
     const uint32_t current = g_frontendGeneration.load(std::memory_order_acquire);
     if (candidate != state || generation != current) { candidate = state; generation = current; frames = 0; recoveryTried = false; }
     if (++frames < 30 || frames % 30 != 0 || !UiTryLock()) return false;
+    if (T7Maps_UiTransitionBusy() || !UiUp() ||
+        state != *(const uintptr_t*)(g_base + kLuaState) ||
+        current != g_frontendGeneration.load(std::memory_order_acquire) ||
+        g_frontendInjectionBlocked.load(std::memory_order_acquire))
+    {
+        UiUnlock();
+        return false;
+    }
+    const uint64_t errorEpoch = g_frontendErrorEpoch.load(std::memory_order_acquire);
     SetDvar("bo3customs_menus", "0");
     const bool probed = RunLuaOn(state, k_menusProbeLua, "=bo3customs_startup_menu_probe");
+    // A probe can invoke native code which changes the frontend or reports an
+    // error. Never publish a result from that earlier UI generation.
+    if (T7Maps_UiTransitionBusy() || !UiUp() ||
+        state != *(const uintptr_t*)(g_base + kLuaState) ||
+        current != g_frontendGeneration.load(std::memory_order_acquire) ||
+        errorEpoch != g_frontendErrorEpoch.load(std::memory_order_acquire) ||
+        g_frontendInjectionBlocked.load(std::memory_order_acquire))
+    {
+        UiUnlock();
+        return false;
+    }
     const uintptr_t dvar = FindDvar("bo3customs_menus");
     const char* const text = dvar ? DvarText(dvar) : nullptr;
     const bool ready = probed && text && atoi(text) == 1;
@@ -3624,6 +3644,13 @@ void T7Lua_Tick()
 
     if (g_menuInitPending && UiUp() && UiTryLock())
     {
+        // The loader may begin a transition between the frame's first check
+        // and lock acquisition. Keep pending work for the next safe frame.
+        if (T7Maps_UiTransitionBusy() || !UiUp())
+        {
+            UiUnlock();
+            return;
+        }
         g_menuInitPending = false;
         g_forceInject = true;
         AddPcUtil();
