@@ -18,6 +18,8 @@ internal static class FidelityChecks
         Console.WriteLine("== fidelity: packed normals, PS4-built data, animated textures and scores");
         Normals();
         Meshes();
+        EmbeddedWorldModels.Run();
+        TextureComboAliasChecks.Run();
         AnimatedTextures();
         GameShaders();
         Densities();

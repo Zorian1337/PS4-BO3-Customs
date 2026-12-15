@@ -1,0 +1,27 @@
+name: FFPorter embedded world checks
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'Tool/Porter/**'
+      - '.github/workflows/ffporter-embedded-world-checks.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fidelity:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
+        with:
+          global-json-file: Tool/Porter/global.json
+      - name: Build and run complete offline converter suite
+        shell: cmd
+        run: Tool\Porter\tests\run.cmd

@@ -19,7 +19,11 @@ def path_issue(name):
  if p.suffix.lower() in BLOCKED_SUFFIXES:return 'binary/content artifact belongs outside source commits'
  if 'daybreak' in lower or 'eboot' in p.name.lower():return 'private/reconstruction artifact name'
  if p.name.startswith('.env') or p.name=='console.local.json':return 'local configuration or secret file'
- if name not in ALLOWED_FILES and p.parts[0] not in ALLOWED_ROOTS and not name.startswith('tools/console_diagnostics/'):return 'outside the SPRX/Lua maintenance scope'
+ # Issue #32 extends maintenance to public converter code and its C# checks.
+ if name.startswith(('Tool/Porter/src/FFPorter.Core.T7/','Tool/Porter/tests/FFPorter.Checks/')):
+  if p.suffix.lower()!='.cs' or parts & {'bin','obj','packages','fixtures'}:return 'converter scope permits only non-generated C# source'
+  return None
+ if name not in ALLOWED_FILES and p.parts[0] not in ALLOWED_ROOTS and not name.startswith('tools/console_diagnostics/'):return 'outside the approved maintenance scope'
  return None
 
 

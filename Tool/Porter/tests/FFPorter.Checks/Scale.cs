@@ -49,8 +49,15 @@ internal static class ScaleChecks
             ThemeManager.Rescale();
             (double smaller, _) = Size(handle, dpi);
             Console.WriteLine($"   chosen 90%: scale {ThemeManager.Scale}, window {smaller:0} wide, settings {dialog.Width:0} wide");
-            Program.Check(Math.Abs(ThemeManager.Scale - 0.9) < 0.001 && Math.Abs(dialog.Width - SettingsWidth * 0.9) < 0.5 && Math.Abs(smaller - width / 1.25 * 0.9) <= 3,
-                "changing the size rescales the windows that are open");
+            // The native window cannot shrink below its scaled minimum.
+            // Small CI displays reach that minimum even when the user reduces
+            // the interface scale. Retain the proportional assertion whenever
+            // it lies inside the permitted window-size range.
+            double expectedMinimum = Math.Min(SmallestWidth * 0.9, workWidth * 0.9);
+            double expectedWidth = Math.Clamp(width / 1.25 * 0.9, expectedMinimum, workWidth * 0.96);
+            Program.Check(Math.Abs(ThemeManager.Scale - 0.9) < 0.001 && Math.Abs(dialog.Width - SettingsWidth * 0.9) < 0.5
+                && Math.Abs(window.MinWidth - expectedMinimum) < 0.5 && Math.Abs(smaller - expectedWidth) <= 3,
+                "changing the size rescales the windows that are open, respecting the minimum and screen fit");
         }
         finally
         {
