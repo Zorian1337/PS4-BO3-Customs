@@ -123,7 +123,12 @@ static const char* const k_modZones[]={"core_mod","zm_mod","mp_mod","cp_mod"};
 static const char* const k_modeCommons[]={"","zm_common","mp_common","cp_common"};
 static int g_loadedCount=1, g_waitZoneCount=0;
 static std::atomic<uint32_t> g_modLuaFallbackRetains{0};
-static bool g_reloadCheck=false;
+static bool g_reloadCheck=false, waitSnapshotAvailable=true;
+struct WaitZoneSnapshot { bool active=false; int count=0; };
+static bool ReadWaitZones(WaitZoneSnapshot& out) {
+    if(!waitSnapshotAvailable)return false;
+    out.active=g_reloadCheck;out.count=g_waitZoneCount;return true;
+}
 alignas(uintptr_t) static unsigned char mapsMemory[64] = {};
 static uintptr_t g_base=(uintptr_t)mapsMemory;
 constexpr uintptr_t kSessionModes=0;
@@ -190,6 +195,17 @@ int main()
         if (line.find("[LuaRetention] transition fallback lookups=0")!=std::string::npos)
             retentionTraceFound=true;
     assert(retentionTraceFound);
+    g_reloadCheck=true;g_waitZoneCount=7;
+    TraceModTransition("wait snapshot available",nullptr);
+    waitSnapshotAvailable=false;
+    TraceModTransition("wait snapshot busy",nullptr);
+    bool availableTrace=false,busyTrace=false;
+    for(const auto& line:lines){
+        availableTrace |= line.find("wait snapshot available")!=std::string::npos && line.find("pending-reload=1 waiting-zones=7")!=std::string::npos;
+        busyTrace |= line.find("wait snapshot busy")!=std::string::npos && line.find("pending-reload=-1 waiting-zones=-1")!=std::string::npos;
+    }
+    assert(availableTrace && busyTrace);
+    waitSnapshotAvailable=true;
     assert(T7Lua::locks==T7Lua::unlocks);
     T7Lua::transitionBusy=true;
     const auto locksBefore=T7Lua::locks;
