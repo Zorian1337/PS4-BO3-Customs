@@ -36,7 +36,8 @@ static void T7Log_Write(const char*,...){}
 constexpr int kKeyValuePairs=1,kBgCache=2,kScriptParseTree=54,kRawFileAsset=47;
 static thread_local int noted=-1;
 static void NoteUiFile(uintptr_t,int index){noted=index;}
-static void ClaimStackScript(uintptr_t,int index){noted=index;}
+static int firstOwner=-1;
+static void ClaimStackScript(uintptr_t,int index){noted=index;if(firstOwner<0)firstOwner=index;}
 static int ZoneKind(const char*zone,bool*localized){if(localized)*localized=false;return (!strcmp(zone,"core_mod")||!strcmp(zone,"zm_mod")||!strcmp(zone,"mp_mod")||!strcmp(zone,"cp_mod"))?0:-1;}
 static int StackIndexOfZone(const char*zone){int index=-1;char inner[56];if(StackName(zone,&index,inner,sizeof(inner)))return index;bool localized=false;return ZoneKind(zone,&localized)>=0?0:-1;}
 static bool EqualsNoCase(const char*a,const char*b){return strcmp(a,b)==0;}
@@ -64,6 +65,17 @@ static uint64_t NativeLoad(uint64_t a,uint64_t flag,uint64_t zone,uint64_t d,uin
  return 0x9876;
 }
 int main(){
+ // The first mod may be loaded alone, then retained during an append.
+ // Both sides of the script family must have an existing first-slot claim.
+ identity=9;
+ g_stackCount=1;
+ uint64_t header=1;uint64_t scriptAsset[2]={kScriptParseTree,(uintptr_t)&header};
+ {ModLoadContexts<>::Scope loading(g_zoneLoadContexts,9,(uintptr_t)"zm_mod");
+  noted=-1;RenameStackAsset((uintptr_t)scriptAsset);assert(noted==0 && firstOwner==0);}
+ g_stackCount=2;
+ {ModLoadContexts<>::Scope loading(g_zoneLoadContexts,9,(uintptr_t)"m2_zm_mod");
+  noted=-1;RenameStackAsset((uintptr_t)scriptAsset);assert(noted==1 && firstOwner==0);}
+ g_stackCount=3;
  identity=9;assert(Load("m2_zm_mod")==0x9876);assert(!g_activeModLuaRetentionScopes.Any());Open();assert(strcmp(opened.c_str(),"zm_mod")==0);assert(Load("core_frontend",4)==0x9876);assert(!g_activeModLuaRetentionScopes.Any());const char* firstModZones[]={"core_mod","zm_mod","mp_mod","cp_mod"};for(const char* zone:firstModZones){assert(Load(zone,5)==0x9876);assert(!g_activeModLuaRetentionScopes.Any());}
  std::thread a([]{identity=1;assert(Load("m2_zm_mod")==0x9876);Open();assert(strcmp(opened.c_str(),"zm_mod")==0);});
  while(phase<1)std::this_thread::yield();
