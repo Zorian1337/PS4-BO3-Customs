@@ -2558,7 +2558,9 @@ static const char* UdpPull(Link& link, int32_t object, uint64_t from, uint64_t* 
             UdpHeader header;
             memcpy(&header, arrival.bytes, sizeof(header));
 
-            if (header.token != link.token)
+            // Only the host selected by ReachUdp can provide this transfer's
+            // chunks, stats or refusal. Token equality alone is insufficient.
+            if (arrival.from != link.address || header.token != link.token)
                 continue;
 
             if (header.type == kUdpStats)
