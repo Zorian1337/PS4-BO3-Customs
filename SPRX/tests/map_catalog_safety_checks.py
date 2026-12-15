@@ -396,7 +396,24 @@ int main()
     openResult=8; closeResult=(int)0x80020005u; g_scanFailed=false;
     assert(!CheckDataRoot("/ext2/BO3-Customs",false,&present));
     assert(g_scanFailed);
-    std::puts("PASS: missing populated storage roots and mid-scan unmounts reject refresh");
+    // Reproduce the PS4 startup failure: an unused optional external mount
+    // can report EACCES instead of ENOENT, even when it contains no content.
+    g_packageCount=0; g_modCount=0; closeResult=0;
+    openResult=(int)0x8002000Du; present=true; g_scanFailed=false;
+    assert(CheckDataRoot("/ext0/BO3-Customs",false,&present) && !present &&
+           !g_scanFailed && "unused external EACCES must not reject internal catalog");
+    present=true; g_scanFailed=false;
+    assert(CheckDataRoot("/usb0/BO3-Customs",false,&present) && !present && !g_scanFailed);
+    g_scanFailed=false;
+    assert(!CheckDataRoot("/data/BO3-Customs",false,&present) && g_scanFailed);
+    std::strcpy(g_packages[0].folder,"/ext0/BO3-Customs/usermaps/zm_test");
+    g_packageCount=1; g_scanFailed=false;
+    assert(!CheckDataRoot("/ext0/BO3-Customs",false,&present) && g_scanFailed);
+    g_packageCount=0; g_scanFailed=false;
+    assert(!CheckDataRoot("/ext0/BO3-Customs",true,&present) && g_scanFailed);
+    openResult=(int)0x80020005u; g_scanFailed=false;
+    assert(!CheckDataRoot("/ext0/BO3-Customs",false,&present) && g_scanFailed);
+    std::puts("PASS: unused external permission denial is isolated; internal, populated and mid-scan failures reject refresh");
 }
 """
     with tempfile.TemporaryDirectory(prefix="bo3-map-root-presence-") as temp:

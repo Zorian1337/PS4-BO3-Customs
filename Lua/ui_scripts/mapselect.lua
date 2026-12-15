@@ -225,24 +225,17 @@ local function CanonicalCatalogId(id, info)
 end
 
 local function ExistingCatalogEntry(maps, map)
-  if type(maps) ~= "table" or type(map) ~= "table" then
+  if type(maps) ~= "table" or type(map) ~= "table" or type(map.id) ~= "string" then
     return nil
   end
-  local wanted = {}
-  for _, value in pairs({ map.id, map.name, map.title }) do
-    local key = CatalogKey(value)
-    if key ~= nil then
-      wanted[key] = true
-    end
+  -- Internal map IDs are authoritative. A shared display title cannot make
+  -- another installed map count as this one.
+  if type(maps[map.id]) == "table" then
+    return maps[map.id]
   end
   for id, info in pairs(maps) do
-    if type(info) == "table" then
-      for _, value in pairs({ id, info.id, info.mapName, info.mapname, info.name, info.title }) do
-        local key = CatalogKey(value)
-        if key ~= nil and wanted[key] then
-          return info
-        end
-      end
+    if type(info) == "table" and CanonicalCatalogId(id, info) == map.id then
+      return info
     end
   end
   return nil
@@ -1975,6 +1968,10 @@ end
 local function RefreshOwnedMapTable(current, refreshed)
   if type(current) ~= "table" or type(refreshed) ~= "table" then
     return false
+  end
+  -- The native getter can return the same table held by the provider.
+  if current == refreshed then
+    return true
   end
   local external = {}
   for id, info in pairs(current) do

@@ -7513,7 +7513,14 @@ static bool CheckDataRoot(const char* root, bool requirePresent, bool* present)
     const int fd = sceKernelOpen(root, SCE_KERNEL_O_RDONLY | SCE_KERNEL_O_DIRECTORY, 0);
     if (fd < 0)
     {
-        if (fd == kKernelErrorNoEntry && !requirePresent && !CatalogUsesDataRoot(root))
+        // On PS4, an unused optional external mount can deny access to
+        // the BO3-Customs directory even though the mount itself succeeded.
+        // Never discard the internal catalog for that unused root. Preserve
+        // failures for internal storage, known content and mid-scan loss.
+        const bool external = strncmp(root, "/ext", 4) == 0 || strncmp(root, "/usb", 4) == 0;
+        constexpr int kKernelErrorAccess = (int)0x8002000Du;
+        if (!requirePresent && !CatalogUsesDataRoot(root) &&
+            (fd == kKernelErrorNoEntry || (external && fd == kKernelErrorAccess)))
             return true;
 
         MarkScanFailure(root, FolderScanStatus::OpenFailed, fd);
