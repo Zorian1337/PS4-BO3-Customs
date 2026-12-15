@@ -203,3 +203,15 @@ PR #57 added an atomic in-flight publication counter and generation around the m
 The exact-head ASan/UBSan and ThreadSanitizer workflows passed. Merged source commit `7f9b96757149c299a30d671862f307450fcb116a` passed BO3 Auto Build #44250403844, including all 14 PS4 native translation units, GoldHEN link/package, native module/container validation and malformed-container rejection. The Debug SPRX SHA-256 is `c1b82949d4f03e12a7feef33b144ec1d98b9f5c524f2585f38b6932fdbd09ede`.
 
 PR #58 is the next source-only candidate. It adds active mod-zone and changed-stack retention scopes to cover lookups before ownership marking. Its exact-head tests and target build are not yet complete. Neither PR has console validation.
+
+
+## 2026-12-15 — supplied executable cross-check
+
+A locally inspected game image matches the existing LinkXAsset, ZonePriority and BG-cache signatures. The image and raw analysis remain local. This confirms the source's offset layout, not the identity of the crashing console's loaded module.
+
+- #30: the allocator's free-list pop precedes its separate per-type fallback lock. Two direct allocation sites and four return-to-free-list stores were identified. The stock entry span ends immediately before allocator globals, so extending the array in place is unsafe. The allocated/high-water counters are now sampled with instruction-signature and range checks in DEBUG transition snapshots. Host sanitizer tests and the native target build passed for that change. No reserve-page publication is implemented.
+- #20: both received and calculated checksum update paths are present. The existing checksum comparison is unchanged. Automatic/manual activation and exact host/client content still need comparison.
+- #2: registration and finalization access a thread-local registry context. Context ownership and the complete registration schema remain unverified.
+- #33: the full issue discussion reports a runtime text base of 0x400000, RIP 0xfa2a98, r12 = -1 and read fault 0x27. After rebasing, the supplied local image has the matching `mov 0x28(%r12), %r14` at RVA 0xba2a98; the preceding code obtains the pointer from the compared object's +0x270 member and checks only for null. This corroborates the earlier material/TechniqueSet comparison hypothesis and immediate invalid-pointer mechanism, not exact PS5 executable identity or the origin of the invalid reference. The issue discussion records a static audit finding no serialized -1 technique-set reference in the converted map. Do not replace sentinels globally or suppress the comparator. The failing runtime Material and resolution path remain unidentified. #28 remains a separate GPU attribution problem. See issue #33 comments 6719730092 and 6719767559.
+
+This is a public source-support summary, not a complete native reconstruction or a claim of issue resolution.

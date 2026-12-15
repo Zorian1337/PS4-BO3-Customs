@@ -20,15 +20,15 @@ LUA_ARGUMENTS = {
     'session_mod_ui_checks.py': ['Lua/ui_scripts/mods.lua', '{lua}'],
 }
 ARGUMENTS = {name: LUA_ARGUMENTS.get(name, []) for name in (
-    'bg_cache_snapshot_checks.py config_async_checks.py config_io_bounds_checks.py diagnostic_hook_checks.py error_capture_checks.py pool_out_concurrency_checks.py '
+    'asset_registry_snapshot_checks.py bg_cache_snapshot_checks.py config_async_checks.py config_io_bounds_checks.py diagnostic_hook_checks.py dvar_read_concurrency_checks.py error_capture_checks.py pool_out_concurrency_checks.py '
     'frontend_reload_checks.py game_log_bridge_checks.py gpu_progress_checks.py '
     'lobby_target_timing_checks.py lua_asset_name_checks.py lua_compat_scope_checks.py lua_file_roots_checks.py lua_menu_apply_checks.py lua_menu_recovery_checks.py '
-    'lua_menu_reload_checks.py lua_ownership_index_checks.py lua_zone_lifetime_checks.py lua_retention_gate_checks.py lua_extra_lock_checks.py lua_file_cache_concurrency_checks.py '
-    'map_catalog_safety_checks.py map_fastfile_route_checks.py map_load_timing_checks.py map_image_surface_checks.py missing_import_lifetime_checks.py '
+    'lua_menu_reload_checks.py lua_retained_tail_checks.py lua_ownership_index_checks.py lua_zone_lifetime_checks.py lua_retention_gate_checks.py lua_extra_lock_checks.py lua_file_cache_concurrency_checks.py '
+    'map_catalog_safety_checks.py map_fastfile_route_checks.py map_load_timing_checks.py map_image_lifetime_checks.py map_image_stack_bounds_checks.py map_image_string_bounds_checks.py map_image_surface_checks.py missing_import_lifetime_checks.py '
     'mod_files_revision_checks.py mod_lua_retention_checks.py mod_stack_transaction_checks.py '
     'readable_range_checks.py rawfile_lua_name_checks.py pc_widget_child_fallback_checks.py pool_growth_checks.py script_priority_context_checks.py session_common_activation_checks.py '
-    'session_mod_publish_checks.py session_mod_ready_checks.py session_mod_ui_checks.py frame_work_timing_checks.py '
-    'share_install_checks.py storage_safety_checks.py texture_readiness_checks.py ui_startup_unload_checks.py zone_load_context_checks.py'
+    'queued_ui_wait_checks.py session_mod_publish_checks.py session_mod_ready_checks.py session_mod_ui_checks.py frame_work_timing_checks.py share_packet_bounds_checks.py share_sender_identity_checks.py '
+    'share_install_checks.py storage_safety_checks.py stream_guard_hook_checks.py texture_readiness_checks.py ui_entry_transition_checks.py ui_startup_unload_checks.py zone_load_context_checks.py'
 ).split()}
 
 

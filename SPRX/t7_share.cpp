@@ -1201,7 +1201,9 @@ static void Roomier(int socket)
 
 static void SendUdp(int socket, uint32_t address, uint16_t port, const UdpHeader& header, const void* data, size_t size)
 {
-    if (socket < 0 || !port)
+    // Every datagram is assembled in a fixed-size stack buffer. A future
+    // caller must not write past it or advertise bytes it did not supply.
+    if (socket < 0 || !port || size > kUdpChunk || header.size != size || (size && !data))
         return;
 
     uint8_t packet[kUdpPacket];
@@ -1560,8 +1562,24 @@ static void AnswerUdp(const Ask& ask, uint64_t now)
     }
 }
 
+// The game can pass the private receive hook a datagram larger than our
+// fixed-size packet. Its UDP header is untrusted: check both actual bytes and
+// the advertised payload length before copying into Arrival.bytes.
+static bool InboxPacketFits(const uint8_t* packet, int size)
+{
+    if (!packet || size < (int)sizeof(UdpHeader) || size > (int)kUdpPacket)
+        return false;
+
+    UdpHeader header;
+    memcpy(&header, packet, sizeof(header));
+    return (size_t)header.size == (size_t)size - sizeof(header);
+}
+
 static void Deliver(uint32_t from, const uint8_t* packet, int size)
 {
+    if (!InboxPacketFits(packet, size))
+        return;
+
     Spin lock(g_inboxLock);
 
     if (!g_inbox || g_inboxCount >= kUdpInbox)
@@ -2540,7 +2558,9 @@ static const char* UdpPull(Link& link, int32_t object, uint64_t from, uint64_t* 
             UdpHeader header;
             memcpy(&header, arrival.bytes, sizeof(header));
 
-            if (header.token != link.token)
+            // Only the host selected by ReachUdp can provide this transfer's
+            // chunks, stats or refusal. Token equality alone is insufficient.
+            if (arrival.from != link.address || header.token != link.token)
                 continue;
 
             if (header.type == kUdpStats)
@@ -2893,7 +2913,11 @@ static bool Fetch(Link& link, int id, const Entry& entry, const char* target, ch
 {
     SceKernelStat st;
 
-    if (sceKernelStat(target, &st) == 0 && (uint64_t)st.st_size == entry.size)
+    // The legacy manifest has lengths but no content digest. A newly
+    // acquired mod must not inherit an abandoned file from another revision.
+    // Preserve existing usermap resume behavior; mod acquisition starts fresh.
+    const bool allowResume = entry.kind < 0;
+    if (allowResume && sceKernelStat(target, &st) == 0 && (uint64_t)st.st_size == entry.size)
     {
         g_done.fetch_add(entry.size);
         return true;
@@ -2910,7 +2934,7 @@ static bool Fetch(Link& link, int id, const Entry& entry, const char* target, ch
 
     uint64_t offset = 0;
 
-    if (sceKernelStat(part, &st) == 0)
+    if (allowResume && sceKernelStat(part, &st) == 0)
     {
         if (st.st_size > 0 && (uint64_t)st.st_size <= entry.size)
             offset = (uint64_t)st.st_size;
@@ -3001,6 +3025,9 @@ static bool Fetch(Link& link, int id, const Entry& entry, const char* target, ch
 
     if (problem)
         return Fail("%s", g_stop.load() ? "the download was cancelled" : problem);
+
+    if (sceKernelStat(part, &st) != 0 || st.st_size < 0 || (uint64_t)st.st_size != entry.size)
+        return Fail("the downloaded length of %s does not match the host's list", entry.rel);
 
     if (sceKernelRename(part, target) < 0)
         return Fail("this console could not save %s", entry.rel);

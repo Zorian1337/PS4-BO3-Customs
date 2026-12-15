@@ -22,6 +22,7 @@ constexpr int      kPixelFormat   = 0x14;
 constexpr int      kImageFlags    = 4;
 constexpr int      kMaxElements   = 0x4E20;
 constexpr int      kMaxPictures   = 128;
+constexpr int      kRetiredPictureMax = 1024;
 constexpr size_t   kMaxFileBytes  = 48u * 1024 * 1024;
 
 constexpr int kPreviewWidth  = 640;
@@ -47,6 +48,8 @@ constexpr size_t kElementUpdate    = 272;
 
 constexpr size_t kStateTop  = 72;
 constexpr size_t kStateBase = 80;
+constexpr size_t kStateStackLast = 88;
+constexpr size_t kStateStack = 96;
 constexpr uint32_t kTypeLightUserdata = 2;
 constexpr uint32_t kTypeString        = 4;
 constexpr uint32_t kTypeUserdata      = 7;
@@ -67,6 +70,10 @@ struct Picture
 static uintptr_t g_base = 0;
 static Picture   g_pictures[kMaxPictures];
 static int       g_pictureCount = 0;
+static Picture   g_retiredPictures[kRetiredPictureMax];
+static uint32_t  g_retiredPictureCount = 0;
+static bool      g_retiredPictureLimitLogged = false;
+static FindAsset_t g_findAsset = nullptr;
 
 static Detour g_registerDetour{};
 static void*  g_registerOriginal = nullptr;
@@ -348,18 +355,33 @@ static bool IsPictureName(const char* name)
            strncmp(name, T7_MOD_PREVIEW_PREFIX, sizeof(T7_MOD_PREVIEW_PREFIX) - 1) == 0;
 }
 
-static bool IsPicture(uint64_t image)
+static bool StillOurs(const Picture& picture);
+
+static Picture* PictureByAddress(uint64_t image, bool* retired)
 {
+    if (retired)
+        *retired = false;
+
     if (!image)
-        return false;
+        return nullptr;
 
     for (int i = 0; i < g_pictureCount; ++i)
     {
         if (g_pictures[i].image == image)
-            return true;
+            return &g_pictures[i];
     }
 
-    return false;
+    for (uint32_t i = 0; i < g_retiredPictureCount; ++i)
+    {
+        if (g_retiredPictures[i].image == image)
+        {
+            if (retired)
+                *retired = true;
+            return &g_retiredPictures[i];
+        }
+    }
+
+    return nullptr;
 }
 
 static bool StillOurs(const Picture& picture)
@@ -368,6 +390,43 @@ static bool StillOurs(const Picture& picture)
            RangeReadable((uintptr_t)picture.image + kSlotName, 64) &&
            RangeReadable((uintptr_t)picture.image + kSlotInUse, 1) && *(uint8_t*)(picture.image + kSlotInUse) &&
            strncmp((const char*)(picture.image + kSlotName), picture.name, 63) == 0;
+}
+
+static bool RetirePicture(const Picture& picture)
+{
+    if (!picture.image)
+        return true;
+
+    for (uint32_t i = 0; i < g_retiredPictureCount; ++i)
+    {
+        if (g_retiredPictures[i].image == picture.image)
+        {
+            g_retiredPictures[i] = picture;
+            return true;
+        }
+    }
+
+    // Never evict an address: a delayed callback may still carry it. When the
+    // fixed registry is full, callers keep the active record and stop creating
+    // new custom images rather than losing the ownership history.
+    if (g_retiredPictureCount >= kRetiredPictureMax)
+        return false;
+
+    g_retiredPictures[g_retiredPictureCount++] = picture;
+    return true;
+}
+
+static bool IsLiveStockImage(uint64_t image)
+{
+    if (!image || image > UINTPTR_MAX - (kSlotName + 64) ||
+        !RangeReadable((uintptr_t)image + kSlotName, 64) ||
+        !RangeReadable((uintptr_t)image + kSlotInUse, 1) ||
+        !*(uint8_t*)(image + kSlotInUse))
+        return false;
+
+    // A reused native slot is valid for stock images. A different custom
+    // preview remains guarded by the retired-address record.
+    return !IsPictureName((const char*)(image + kSlotName));
 }
 
 static uint64_t RetryPicture(Picture& picture)
@@ -416,6 +475,16 @@ static uint64_t PictureFor(const char* name)
 
         if (picture.image && !StillOurs(picture))
         {
+            if (!RetirePicture(picture))
+            {
+                if (!g_retiredPictureLimitLogged)
+                {
+                    T7Log_Write("[MapImages] retired-image registry full; replacement of stale custom images is disabled to preserve callback safety");
+                    g_retiredPictureLimitLogged = true;
+                }
+                return 0;
+            }
+
             picture.image = 0;
             picture.retryAfter = 0;
         }
@@ -467,7 +536,13 @@ static const char* StringArgument(uint64_t L, int index)
     if (length + 1 > UINTPTR_MAX - text || !RangeReadable(text, (size_t)length + 1))
         return nullptr;
 
-    return (const char*)text;
+    // HKS strings can contain arbitrary bytes; subsequent C-string API calls
+    // require exactly one terminator at the declared end, not past it.
+    const char* const bytes = (const char*)text;
+    if (bytes[length] != 0 || memchr(bytes, 0, (size_t)length))
+        return nullptr;
+
+    return bytes;
 }
 
 static uint64_t RegisterImage_h(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6,
@@ -484,12 +559,20 @@ static uint64_t RegisterImage_h(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t 
 
         if (image)
         {
-            if (a1 > UINTPTR_MAX - kStateTop || !RangeReadable((uintptr_t)a1 + kStateTop, 8))
+            if (a1 > UINTPTR_MAX - kStateStack ||
+                !RangeReadable((uintptr_t)a1 + kStateTop, 8) ||
+                !RangeReadable((uintptr_t)a1 + kStateStackLast, 8) ||
+                !RangeReadable((uintptr_t)a1 + kStateStack, 8))
                 return ((Hook_t)g_registerOriginal)(a1, a2, a3, a4, a5, a6, x0, x1, x2, x3, x4, x5, x6, x7);
 
-            uint64_t top = *(uint64_t*)(a1 + kStateTop);
+            const uint64_t top = *(const uint64_t*)(a1 + kStateTop);
+            const uint64_t stack = *(const uint64_t*)(a1 + kStateStack);
+            const uint64_t last = *(const uint64_t*)(a1 + kStateStackLast);
 
-            if (top > UINTPTR_MAX - 16 || !RangeReadable((uintptr_t)top, 16))
+            // The native HKS VM grows its stack before a push. Our direct
+            // lightuserdata push must never write past the VM's stackLast.
+            if (!stack || top < stack || last < top || last - top < 16 ||
+                top > UINTPTR_MAX - 16 || !RangeReadable((uintptr_t)top, 16))
                 return ((Hook_t)g_registerOriginal)(a1, a2, a3, a4, a5, a6, x0, x1, x2, x3, x4, x5, x6, x7);
 
             *(uint32_t*)top = kTypeLightUserdata;
@@ -567,14 +650,63 @@ static uint64_t SetImage_h(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, u
     const uint64_t at = base + 16;
 
     if (at < top && top - at >= 16 && RangeReadable((uintptr_t)at, 16) &&
-        (*(uint32_t*)at & 0xF) == kTypeLightUserdata &&
-        IsPicture(*(uint64_t*)(at + 8)))
+        (*(uint32_t*)at & 0xF) == kTypeLightUserdata)
     {
         const uint64_t image = *(uint64_t*)(at + 8);
+        bool retired = false;
+        Picture* const picture = PictureByAddress(image, &retired);
+
+        if (!picture)
+            return ((Hook_t)g_setImageOriginal)(a1, a2, a3, a4, a5, a6, x0, x1, x2, x3, x4, x5, x6, x7);
+
+        // A stale element handle must never be forwarded with a retired custom
+        // image pointer. ElementArgument validates its index/generation.
         const uint64_t element = ElementArgument(a1);
 
-        if (element && image <= UINTPTR_MAX - kImageStreamed && RangeReadable((uintptr_t)image + kImageStreamed, 1) &&
-            !*(uint8_t*)(image + kImageStreamed))
+        if (!element)
+            return 0;
+
+        // Registration-time ownership is not enough: a callback may arrive
+        // after retirement or after the native slot has been reused.
+        if (!StillOurs(*picture))
+        {
+            if (!retired)
+            {
+                if (RetirePicture(*picture))
+                {
+                    picture->image = 0;
+                    picture->retryAfter = 0;
+                }
+                else if (!g_retiredPictureLimitLogged)
+                {
+                    T7Log_Write("[MapImages] retired-image registry full; retaining active ownership record");
+                    g_retiredPictureLimitLogged = true;
+                }
+            }
+
+            // If the address now belongs to a live non-custom image, preserve
+            // the native path. Never forward a freed or different custom slot.
+            if (IsLiveStockImage(image))
+                return ((Hook_t)g_setImageOriginal)(a1, a2, a3, a4, a5, a6, x0, x1, x2, x3, x4, x5, x6, x7);
+
+            const uint64_t white = g_findAsset ? g_findAsset(kImageType, "$white", 0, 0) : 0;
+            // The native lookup may reenter UI code. Revalidate the original
+            // element before writing the fallback image into it.
+            if (white && white <= UINTPTR_MAX - kImageStreamed &&
+                RangeReadable((uintptr_t)white + kImageStreamed, 1) &&
+                !*(uint8_t*)(white + kImageStreamed) && ElementArgument(a1) == element)
+            {
+                *(uint64_t*)(element + kElementImage) = white;
+                *(uint8_t*)(element + kElementFlags) &= (uint8_t)~2;
+
+                if (*(uint64_t*)(element + kElementUpdate) == g_base + kStreamedDraw)
+                    *(uint16_t*)(element + kElementStreaming) = 255;
+            }
+            return 0;
+        }
+
+        if (image <= UINTPTR_MAX - kImageStreamed && RangeReadable((uintptr_t)image + kImageStreamed, 1) &&
+            !*(uint8_t*)(image + kImageStreamed) && StillOurs(*picture))
         {
             *(uint64_t*)(element + kElementImage) = image;
             *(uint8_t*)(element + kElementFlags) &= (uint8_t)~2;
@@ -624,6 +756,7 @@ void T7MapImages_Install(uintptr_t base)
     }
 
     g_base = base;
+    g_findAsset = (FindAsset_t)(base + kFindAsset);
 
     if (!g_setImageOriginal)
         Detour_Attach(&g_setImageDetour, (uint64_t)(base + kSetImage), (void*)SetImage_h, &g_setImageOriginal);

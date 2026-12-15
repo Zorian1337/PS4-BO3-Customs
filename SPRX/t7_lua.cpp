@@ -2194,6 +2194,12 @@ static void ShowShare()
     if ((!visible && !shown) || !UiUp() || !UiTryLock())
         return;
 
+    if (T7Maps_UiTransitionBusy())
+    {
+        UiUnlock();
+        return;
+    }
+
     if (UiUp())
     {
         if (DvarOn("bo3customs_share_cancel"))
@@ -2246,6 +2252,12 @@ static void InjectScripts()
 {
     if (!UiUp() || !UiTryLock())
         return;
+
+    if (T7Maps_UiTransitionBusy())
+    {
+        UiUnlock();
+        return;
+    }
 
     if (UiUp())
     {
@@ -2341,11 +2353,20 @@ static std::atomic<size_t> g_retainedLuaMapRequest{0};
 // load companion scripts, PNGs and other transient frontend data.
 static void* AllocateRetainedLua(size_t bytes)
 {
+    if (bytes > SIZE_MAX - 15)
+        return nullptr;
     bytes = (bytes + 15) & ~(size_t)15;
+
+    // Retained chunks may be referenced by the VM for the process lifetime.
+    // Reuse untouched tails in every block; never move or free existing chunks.
     RetainedLuaBlock* block = g_retainedLuaBlocks;
-    if (!block || bytes > block->size - block->used)
+    while (block && (block->used > block->size || bytes > block->size - block->used))
+        block = block->next;
+    if (!block)
     {
         const size_t header = (sizeof(RetainedLuaBlock) + 15) & ~(size_t)15;
+        if (bytes > SIZE_MAX - header - 0x3FFF)
+            return nullptr;
         const size_t required = (header + bytes + 0x3FFF) & ~(size_t)0x3FFF;
         const size_t mapped = g_retainedLuaMapped.load(std::memory_order_relaxed);
         if (mapped > kRetainedLuaBudget || required > kRetainedLuaBudget - mapped)
@@ -3196,6 +3217,7 @@ static void AddPcUtil();
 static std::atomic<bool> g_menuInitPending{false};
 static std::atomic<uintptr_t> g_completedMainState{0};
 static std::atomic<uint32_t> g_frontendGeneration{0};
+static std::atomic<uint64_t> g_frontendErrorEpoch{0};
 // Once the stock/mod frontend probe reports a broken menu graph, do not keep
 // injecting compatibility scripts into the same failed Lua state. A later
 // frontend generation clears this latch and gets a clean retry.
@@ -3206,21 +3228,32 @@ static void CheckMenus()
     if (!UiUp() || !UiTryLock())
         return;
 
-    bool broken = false;
+    const uintptr_t state = *(const uintptr_t*)(g_base + kLuaState);
+    const uint32_t generation = g_frontendGeneration.load(std::memory_order_acquire);
+    const uint64_t errorEpoch = g_frontendErrorEpoch.load(std::memory_order_acquire);
+    const auto current = [&]() {
+        return state && UiUp() && !T7Maps_UiTransitionBusy() &&
+               state == *(const uintptr_t*)(g_base + kLuaState) &&
+               generation == g_frontendGeneration.load(std::memory_order_acquire) &&
+               errorEpoch == g_frontendErrorEpoch.load(std::memory_order_acquire) &&
+               !g_frontendInjectionBlocked.load(std::memory_order_acquire);
+    };
 
-    if (UiUp())
-    {
-        SetDvar("bo3customs_menus", "0");
-        RunLua(k_menusProbeLua, "=bo3customs_menus_probe");
+    if (!current()) { UiUnlock(); return; }
 
-        const uintptr_t dvar = FindDvar("bo3customs_menus");
-        const char* const text = dvar ? DvarText(dvar) : nullptr;
-        broken = text && atoi(text) == 2;
-    }
+    // Native Dvar and Lua calls can reenter a frontend teardown/error. Never
+    // diagnose a new UI generation using results from the previous VM.
+    SetDvar("bo3customs_menus", "0");
+    if (!current()) { UiUnlock(); return; }
+    const bool probed = RunLua(k_menusProbeLua, "=bo3customs_menus_probe");
+    if (!current()) { UiUnlock(); return; }
+    const uintptr_t dvar = FindDvar("bo3customs_menus");
+    if (!current()) { UiUnlock(); return; }
+    const char* const text = dvar ? DvarText(dvar) : nullptr;
+    const bool broken = probed && text && atoi(text) == 2 && current();
 
     UiUnlock();
-
-    if (broken)
+    if (broken && current())
         T7Maps_MenusBroken();
 }
 
@@ -3299,9 +3332,16 @@ static uint64_t AddMenu_h(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, ui
 {
     const char* const menu = (const char*)a2;
     const bool main = menu && RangeReadable(a2, 5) && strcmp(menu, "main") == 0 && InMenus();
+    const uintptr_t state = main ? *(const uintptr_t*)(g_base + kLuaState) : 0;
+    const uint32_t generation = g_frontendGeneration.load(std::memory_order_acquire);
+    const uint64_t errorEpoch = g_frontendErrorEpoch.load(std::memory_order_acquire);
     const uint64_t result =
         ((Passthrough_t)g_addMenuOriginal)(a1, a2, a3, a4, a5, a6, x0, x1, x2, x3, x4, x5, x6, x7);
-    if (main)
+    // Native AddMenu can reenter error handling or rebuild the frontend. A
+    // completion from that older/failed call is not a recovery observation.
+    if (main && state && state == *(const uintptr_t*)(g_base + kLuaState) &&
+        generation == g_frontendGeneration.load(std::memory_order_acquire) &&
+        errorEpoch == g_frontendErrorEpoch.load(std::memory_order_acquire))
     {
         const bool recovering = g_frontendInjectionBlocked.exchange(false, std::memory_order_acq_rel);
         if (recovering)
@@ -3314,7 +3354,7 @@ static uint64_t AddMenu_h(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, ui
             T7Log_Write("[Lua] main menu registered after a UI error; retrying compatibility injection");
         }
         T7Maps_MenusBuilt();
-        g_completedMainState.store(*(const uintptr_t*)(g_base + kLuaState), std::memory_order_release);
+        g_completedMainState.store(state, std::memory_order_release);
         g_menuInitPending = true;
     }
     return result;
@@ -3338,10 +3378,32 @@ static bool FrontendReadyForInjection()
     const uint32_t current = g_frontendGeneration.load(std::memory_order_acquire);
     if (candidate != state || generation != current) { candidate = state; generation = current; frames = 0; recoveryTried = false; }
     if (++frames < 30 || frames % 30 != 0 || !UiTryLock()) return false;
+    if (T7Maps_UiTransitionBusy() || !UiUp() ||
+        state != *(const uintptr_t*)(g_base + kLuaState) ||
+        current != g_frontendGeneration.load(std::memory_order_acquire) ||
+        g_frontendInjectionBlocked.load(std::memory_order_acquire))
+    {
+        UiUnlock();
+        return false;
+    }
+    const uint64_t errorEpoch = g_frontendErrorEpoch.load(std::memory_order_acquire);
+    // Every native boundary may reenter frontend/error handling. Validate the
+    // original VM before the next native call and before publishing readiness.
+    const auto stillCurrent = [&]() {
+        return !T7Maps_UiTransitionBusy() && UiUp() &&
+            state == *(const uintptr_t*)(g_base + kLuaState) &&
+            current == g_frontendGeneration.load(std::memory_order_acquire) &&
+            errorEpoch == g_frontendErrorEpoch.load(std::memory_order_acquire) &&
+            !g_frontendInjectionBlocked.load(std::memory_order_acquire);
+    };
     SetDvar("bo3customs_menus", "0");
+    if (!stillCurrent()) { UiUnlock(); return false; }
     const bool probed = RunLuaOn(state, k_menusProbeLua, "=bo3customs_startup_menu_probe");
+    if (!stillCurrent()) { UiUnlock(); return false; }
     const uintptr_t dvar = FindDvar("bo3customs_menus");
+    if (!stillCurrent()) { UiUnlock(); return false; }
     const char* const text = dvar ? DvarText(dvar) : nullptr;
+    if (!stillCurrent()) { UiUnlock(); return false; }
     const bool ready = probed && text && atoi(text) == 1;
     const bool broken = probed && text && atoi(text) == 2;
     if (ready) g_completedMainState.store(state, std::memory_order_release);
@@ -3414,6 +3476,12 @@ static void AddPcUtil()
     const uint32_t interval = T7Maps_InLevel() ? 30u : 6u;
     if (L == 0 || (!fresh && !g_forceInject && (g_ticks % interval) != 0) || !UiUp() || !UiTryLock())
         return;
+
+    if (T7Maps_UiTransitionBusy())
+    {
+        UiUnlock();
+        return;
+    }
 
     if (UiUp())
     {
@@ -3550,6 +3618,10 @@ void T7Lua_FrontendWillLoad()
 {
     T7Lua::g_completedMainState.store(0, std::memory_order_release);
     T7Lua::g_frontendGeneration.fetch_add(1, std::memory_order_acq_rel);
+    // The engine may reuse the same Lua-state address after a reload.
+    // Pointer equality alone must not certify helpers from a retired frontend.
+    T7Lua::g_pcUtilState = 0;
+    T7Lua::g_mouseState = 0;
     T7Lua::g_menuInitPending.store(false, std::memory_order_release);
     T7Lua::g_frontendInjectionBlocked.store(false, std::memory_order_release);
 }
@@ -3562,6 +3634,9 @@ void T7Lua_OnUiLuaError(uintptr_t state)
         T7Maps_InLevel() || !T7Maps_UsingMods())
         return;
 
+    // Even a repeated error while already blocked invalidates an in-flight
+    // native AddMenu completion. Preserve the existing one-time error logging.
+    g_frontendErrorEpoch.fetch_add(1, std::memory_order_acq_rel);
     bool expected = false;
 
     if (!g_frontendInjectionBlocked.compare_exchange_strong(expected, true, std::memory_order_acq_rel))
@@ -3599,11 +3674,18 @@ void T7Lua_Tick()
     }
 #endif
 
-    if (!FrontendReadyForInjection())
+    if (!FrontendReadyForInjection() || T7Maps_UiTransitionBusy())
         return;
 
     if (g_menuInitPending && UiUp() && UiTryLock())
     {
+        // The loader may begin a transition between the frame's first check
+        // and lock acquisition. Keep pending work for the next safe frame.
+        if (T7Maps_UiTransitionBusy() || !UiUp())
+        {
+            UiUnlock();
+            return;
+        }
         g_menuInitPending = false;
         g_forceInject = true;
         AddPcUtil();
@@ -3630,7 +3712,7 @@ void T7Lua_Tick()
     else if (!T7Maps_InLevel() && UiTryLock())
     {
         // Lobby housekeeping does not need to run while the game is active.
-        if (UiUp())
+        if (!T7Maps_UiTransitionBusy() && UiUp())
             RunLua(k_lobbyTickLua, "=bo3customs_lobbytick");
 
         UiUnlock();
@@ -3678,6 +3760,12 @@ void T7Lua_TraceState(const char* reason)
     if (!UiTryLock())
     {
         T7Log_Write("[Transition] UI snapshot (%s): busy; no Lua inspected", reason);
+        return;
+    }
+    if (T7Maps_UiTransitionBusy())
+    {
+        UiUnlock();
+        T7Log_Write("[Transition] UI snapshot (%s): transition began after lock; no Lua inspected", reason);
         return;
     }
     TraceStateLocked(reason);

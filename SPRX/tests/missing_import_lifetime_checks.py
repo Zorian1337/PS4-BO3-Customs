@@ -53,9 +53,10 @@ static void* g_scriptImportOriginal=(void*)ImportNative;
 static void* g_errorDialogOriginal=(void*)DialogNative;
 static uint32_t g_scriptErrors=0;
 [[maybe_unused]] static void ScriptErrorSummary(const char*) {}
-static unsigned cacheDiagnostics=0;
+static unsigned cacheDiagnostics=0, fieldDiagnostics=0;
 void T7Maps_TraceDiagnostics(const char* why) {
     if(std::strcmp(why,"BG cache index mismatch")==0) ++cacheDiagnostics;
+    if(std::strcmp(why,"clientfield mismatch")==0) ++fieldDiagnostics;
 }
 static bool RangeReadable(uintptr_t address,size_t size)
 {
@@ -153,6 +154,12 @@ int main()
     static const char cacheError[]="EXE_ERR_BG_CACHE";
     assert(ErrorDialog(8,(uintptr_t)cacheError,3,4,5,6,0.25,1.25,2.25,3.25,4.25,5.25,6.25,7.25)==0xC0FFEE);
     assert(cacheDiagnostics==1 && dialogCalls==9);
+    for (const char* error : {"EXE_CLIENT_FIELD_MISMATCH", "Clientfield Mismatch", "clientfield mismatch"})
+        assert(ErrorDialog(8,(uintptr_t)error,3,4,5,6,0.25,1.25,2.25,3.25,4.25,5.25,6.25,7.25)==0xC0FFEE);
+    assert(fieldDiagnostics==3 && cacheDiagnostics==1 && dialogCalls==12);
+    static const char unrelated[]="EXE_UNRELATED_ERROR";
+    assert(ErrorDialog(8,(uintptr_t)unrelated,3,4,5,6,0.25,1.25,2.25,3.25,4.25,5.25,6.25,7.25)==0xC0FFEE);
+    assert(fieldDiagnostics==3 && cacheDiagnostics==1 && dialogCalls==13);
     puts("PASS: released-script lifetime, per-VM snapshots, consume/reset and native hook forwarding");
 }
 '''

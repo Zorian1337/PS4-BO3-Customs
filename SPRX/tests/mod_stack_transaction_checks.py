@@ -50,6 +50,7 @@ static int g_stackCount = 0;
 static char g_loaded[kMaxStack][kNameMax];
 static int g_loadedCount = 0;
 static int g_chosenCount = 1;
+static int requestedCount = 1;
 static std::atomic<bool> g_applyWanted{false};
 static std::atomic<bool> g_modsLuaDirty{false};
 static int recordsFree = 8;
@@ -57,6 +58,7 @@ static int plannedZones = 0;
 static int lastPlannedFrom = 0;
 static int claimResets = 0;
 static int writes = 0;
+static int nativeLoads = 0;
 static bool failSnapshot = false;
 [[maybe_unused]] static void* TestMalloc(size_t bytes) { return failSnapshot ? nullptr : std::malloc(bytes); }
 
@@ -67,7 +69,8 @@ static int ZoneRecordsFree() { return recordsFree; }
 static void T7Log_Write(const char*, ...) {}
 static int ChosenForLoad(char (*names)[kNameMax]) {
     std::snprintf(names[0], kNameMax, "newmod");
-    return 1;
+    if (requestedCount > 1) std::snprintf(names[1], kNameMax, "unaccepted");
+    return requestedCount;
 }
 static void BeginListWrite() { ++writes; }
 static void EndListWrite() { --writes; }
@@ -78,8 +81,8 @@ static void SetStack(const char (*names)[kNameMax], int count) {
         g_stack[i].fingerprint = 99;
     }
 }
-static int StackEntries(int from, int, ZoneInfo* out, int, int*, int* through) {
-    if (plannedZones > 0 && from <= lastPlannedFrom) {
+static int StackEntries(int from, int, ZoneInfo* out, int, int*, int* through, int plannedCount) {
+    if (plannedZones > 0 && from <= lastPlannedFrom && from < plannedCount) {
         out[0] = {"core_mod", 0, 0, 0, 0, 0, 0};
         *through = from + 1;
         return plannedZones;
@@ -98,7 +101,14 @@ static void SetLoaded(int count) {
 PRODUCTION
 static void WaitForModZones(const ZoneInfo*, int, int) {}
 static uint64_t LoadXAssets_h(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
-                              double, double, double, double, double, double, double, double) { return 0; }
+                              double, double, double, double, double, double, double, double) {
+    ++nativeLoads;
+    if (writes || g_stackCount != g_loadedCount) {
+        std::fprintf(stderr, "FAIL: native load sees unaccepted file redirects (%d vs %d) or a held writer lock\n", g_stackCount, g_loadedCount);
+        std::abort();
+    }
+    return 0;
+}
 APPEND
 #undef malloc
 
@@ -118,7 +128,9 @@ static void ResetFixture(bool previouslyLoaded) {
     lastPlannedFrom = 0;
     claimResets = 0;
     writes = 0;
+    nativeLoads = 0;
     failSnapshot = false;
+    requestedCount = 1;
 }
 
 static int Rejection(const char* scenario, bool active, int records, bool outOfMemory = false) {
@@ -166,8 +178,8 @@ int main() {
     char three[3][kNameMax] = {"oldmod", "secondmod", "thirdmod"};
     AppendMods(three, 3, 1);
     if (g_stackCount != 2 || g_loadedCount != 2 ||
-        std::strcmp(g_loaded[1], "secondmod")) return 8;
-    std::puts("PASS: partial append hides the unplanned tail");
+        std::strcmp(g_loaded[1], "secondmod") || nativeLoads != 1 || writes) return 8;
+    std::puts("PASS: partial append hides the unplanned tail during and after native loading");
 
     ResetFixture(true);
     plannedZones = 1;
@@ -178,6 +190,18 @@ int main() {
         std::strcmp(g_loaded[0], "newmod") || claimResets != 1 || writes)
         return 5;
     std::puts("PASS: successful plan commits the new stack and resets claims");
+
+    ResetFixture(false);
+    requestedCount = 2;
+    plannedZones = 1;
+    if (AddModZones(&common, 1, output) != 1 || g_loadedCount != 1 ||
+        std::strcmp(g_loaded[0], "newmod") || !g_applyWanted.load() || claimResets != 1 || writes)
+        return 9;
+    if (g_stackCount != g_loadedCount) {
+        std::fprintf(stderr, "FAIL: common-zone partial plan publishes unaccepted tail redirects (%d vs %d)\n", g_stackCount, g_loadedCount);
+        return 10;
+    }
+    std::puts("PASS: common-zone partial plan publishes accepted prefix and queues remaining request");
 }
 '''.replace("PRODUCTION", function).replace("APPEND", append_function)
 
@@ -187,6 +211,6 @@ with tempfile.TemporaryDirectory(prefix="bo3-mod-stack-") as directory:
     cpp.write_text(fixture, encoding="utf-8")
     compiler = os.environ.get("CXX", "g++")
     subprocess.run([compiler, "-std=c++20", "-Wall", "-Wextra", "-Werror", "-O1",
-                    "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+                    "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-no-pie",
                     str(cpp), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)

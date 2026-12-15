@@ -22,16 +22,16 @@ prefix = r'''
 #include <vector>
 static std::vector<std::string> lines;
 static bool inLevel=false;
-static bool transitionBusy=false;
+static bool transitionBusy=false, busyOnLock=false;
 static bool T7Maps_UiTransitionBusy() { return transitionBusy; }
 static bool T7Maps_InLevel() { return inLevel; }
 namespace T7Lua {
 static uintptr_t g_base=1;
 static unsigned g_ticks=0;
 static bool g_menuInitPending=false, g_forceInject=false;
-static unsigned pcUpdates=0, menuInjections=0, menuChecks=0;
-static bool uiReady=false, lockAvailable=false;
-static bool FrontendReadyForInjection() { return inLevel || uiReady; }
+static unsigned pcUpdates=0, menuInjections=0, menuChecks=0, lobbyCalls=0;
+static bool uiReady=false, lockAvailable=false, busyOnReady=false;
+static bool FrontendReadyForInjection() { if(busyOnReady) transitionBusy=true; return inLevel || uiReady; }
 static unsigned lockDepth=0;
 static bool menus=false, luaSuccess=true;
 static std::map<std::string,std::string> dvars;
@@ -42,12 +42,13 @@ static const char* DvarText(uintptr_t p) { return ((std::string*)p)->c_str(); }
 static void SetDvar(const char* name,const char* value) { dvars[name]=value; }
 static bool RunLua(const char* script,const char*)
 {
+    if(script==k_lobbyTickLua) ++lobbyCalls;
     if(!luaSuccess) return false;
     if(script==k_logFlushLua) dvars["bo3customs_log"]="queued UI message";
     return true;
 }
 static bool InMenus() { return menus; }
-static bool UiTryLock() { if (!lockAvailable) return false; ++lockDepth; return true; }
+static bool UiTryLock() { if (!lockAvailable) return false; ++lockDepth; if(busyOnLock) transitionBusy=true; return true; }
 static bool UiUp() { return uiReady; }
 static void UiUnlock() { assert(lockDepth>0); --lockDepth; }
 static void AddPcUtil() { ++pcUpdates; }
@@ -96,9 +97,21 @@ int main()
     assert(g_menuInitPending && g_ticks==ticks && pcUpdates==updates && menuInjections==injections);
     transitionBusy=false; T7Lua_Tick();
     assert(g_menuInitPending && menuChecks==checks); // Retry after the UI lock becomes available.
-    uiReady=true; lockAvailable=true; T7Lua_Tick();
+    uiReady=true; lockAvailable=true; busyOnLock=true;
+    const auto beforeLockUpdates=pcUpdates;
+    T7Lua_Tick();
+    assert(g_menuInitPending && !g_forceInject && menuChecks==checks && !lockDepth);
+    assert(pcUpdates==beforeLockUpdates && menuInjections==injections);
+    busyOnLock=false; transitionBusy=false; T7Lua_Tick();
     assert(!g_menuInitPending && !g_forceInject && pcUpdates==updates+1 && menuChecks==checks+1 && !lockDepth);
     assert(menuInjections==injections+1);
+    menus=false; inLevel=false; busyOnReady=true; g_ticks=29;
+    const auto beforeProbe=pcUpdates; T7Lua_Tick();
+    assert(pcUpdates==beforeProbe && lobbyCalls==0 && !lockDepth);
+    busyOnReady=false; transitionBusy=false; busyOnLock=true; g_ticks=29;
+    T7Lua_Tick(); assert(lobbyCalls==0 && !lockDepth);
+    busyOnLock=false; transitionBusy=false; g_ticks=29;
+    T7Lua_Tick(); assert(lobbyCalls==1 && !lockDepth);
     puts("PASS: pending message ordering, Lua failure, in-match/no-UI capture and menu routing");
 }
 '''

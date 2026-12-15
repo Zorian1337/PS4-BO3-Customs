@@ -2,6 +2,7 @@
 #include "headers.hpp"
 #include "t7_lua_files.hpp"
 #include "diagnostic_ring.hpp"
+#include "stream_guard.hpp"
 #include "t7_maps.hpp"
 #include "mod_load_context.hpp"
 #include "t7_mapimages.hpp"
@@ -322,21 +323,25 @@ static std::atomic<uint32_t>  g_modLuaFallbackRetains{0};
 static std::atomic<uint64_t>   g_plainZoneThread{0};
 static std::atomic<bool>       g_applyWanted{false};
 static std::atomic<bool>       g_prefetchWanted{false};
-static bool                    g_reloadHeld = false;
-static bool                    g_reloadForced = false;
+static std::atomic<bool>       g_reloadHeld{false};
+static std::atomic<bool>       g_reloadForced{false};
 static bool                    g_refreshOnClose = false;
 static int                     g_readyZones = -1;
 static char                    g_unshown[kMaxStack][kNameMax];
 static int                     g_unshownCount = 0;
 static bool                    g_frontendReloadReady = false;
 static bool                    g_quietReload = false;
-static bool                    g_reloadCheck = false;
+static std::atomic<bool>       g_reloadCheck{false};
+constexpr uint8_t kUiZoneWaitIdle = 0;
+constexpr uint8_t kUiZoneWaitPending = 1;
+constexpr uint8_t kUiZoneWaitHeldReady = 2;
+static std::atomic<uint8_t>     g_uiZoneWaitState{kUiZoneWaitIdle};
 static std::atomic<bool>        g_frontendApplyPending{false};
 static std::atomic<bool>        g_frontendApplying{false};
 static std::atomic<bool>        g_frontendApplyLoading{false};
 static std::atomic<uint64_t>    g_frontendApplySince{0};
 static std::atomic<uint32_t>    g_modFilesRevision{1};
-static uint64_t                g_reloadSince = 0;
+static std::atomic<uint64_t>   g_reloadSince{0};
 static int                     g_waitFrom = 0;
 static char                    g_uiMods[kMaxMods][kNameMax];
 static int                     g_uiModCount = 0;
@@ -494,6 +499,30 @@ static char                   g_report[kReportBytes];
 static std::atomic<size_t>    g_reportUsed{0};
 static uint64_t               g_dvarReadKeys[kDvarReadsLogged];
 static std::atomic<uint32_t>  g_dvarReads{0};
+static std::atomic<bool>      g_dvarReadsLock{false};
+
+// DEBUG only: protect both the 64 entry keys and the count, including resets.
+// The original atomic count alone published a slot before its key was written,
+// and parallel writers could overwrite one another's diagnostic signatures.
+struct DvarReadGuard
+{
+    DvarReadGuard()
+    {
+        // Script callbacks may hold a nonsleeping engine lock. The bounded
+        // DEBUG-only key table is small; never sleep inside this native path.
+        while (g_dvarReadsLock.exchange(true, std::memory_order_acquire))
+        {
+        }
+    }
+
+    ~DvarReadGuard() { g_dvarReadsLock.store(false, std::memory_order_release); }
+};
+
+static void ResetDvarReadKeys()
+{
+    DvarReadGuard lock;
+    g_dvarReads.store(0, std::memory_order_relaxed);
+}
 
 struct Dispatch
 {
@@ -526,7 +555,7 @@ static DiagnosticRing<GpuLevelContext, 1> g_gpuLevelContext;
 #endif
 static ModLoadContexts<> g_scriptLinkers;
 
-static bool     g_inLevel = false;
+static std::atomic<bool> g_inLevel{false};
 
 static const uint8_t k_fileOpen[]  = { 0x55, 0x48, 0x89, 0xE5, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55,
                                        0x41, 0x54, 0x53, 0x48, 0x83, 0xEC, 0x58, 0x48, 0x8B, 0x05 };
@@ -2641,6 +2670,7 @@ static void DescribeScriptValue(uintptr_t slot, char* out, size_t size)
 
 static bool FirstDvarRead(uint64_t key)
 {
+    DvarReadGuard lock;
     const uint32_t count = g_dvarReads.load(std::memory_order_acquire);
 
     for (uint32_t i = 0; i < count && i < kDvarReadsLogged; ++i)
@@ -3880,7 +3910,7 @@ static void* StallWatch(void*)
         if (start && g_levelFrames.load(std::memory_order_relaxed) < kStallArmFrames)
             continue;
 
-        if (!start || !*(volatile bool*)&g_inLevel || !g_usermapLevel.load(std::memory_order_relaxed) || rounds >= kStallRounds ||
+        if (!start || !g_inLevel.load(std::memory_order_acquire) || !g_usermapLevel.load(std::memory_order_relaxed) || rounds >= kStallRounds ||
             g_levelFrames.load(std::memory_order_relaxed) < kStallArmFrames)
             continue;
 
@@ -4378,12 +4408,12 @@ static int ZoneRecordsFree()
     return kZoneRecordMax - kLevelZoneRoom - *(const int32_t*)(g_base + kZoneRecordCount);
 }
 
-static int StackEntries(int from, int mode, ZoneInfo* out, int room, int* records, int* through)
+static int StackEntries(int from, int mode, ZoneInfo* out, int room, int* records, int* through, int plannedCount)
 {
     int n = 0;
     *through = from;
 
-    for (int i = from; i < g_stackCount; ++i)
+    for (int i = from; i < plannedCount; ++i)
     {
         const uint32_t rank = (uint32_t)i < kModRankMax ? (uint32_t)i : kModRankMax;
         const int32_t flags = (int32_t)((uint32_t)kModZoneFlags | (rank << kModRankShift));
@@ -4402,7 +4432,7 @@ static int StackEntries(int from, int mode, ZoneInfo* out, int room, int* record
         if (needed > *records)
         {
             T7Log_Write("[Mods] the game has no zone slots left for %s (mod %d of %d): it and the mods after it stay unloaded",
-                        g_stack[i].mod.name, i + 1, g_stackCount);
+                        g_stack[i].mod.name, i + 1, plannedCount);
             break;
         }
 
@@ -4543,7 +4573,9 @@ static int AddModZones(const ZoneInfo* zones, int count, ZoneInfo* out)
     memcpy(out, zones, (size_t)count * sizeof(ZoneInfo));
     int records = recordsAvailable;
     int through = 0;
-    const int added = StackEntries(0, mode, out + count, room, &records, &through);
+    const int added = StackEntries(0, mode, out + count, room, &records, &through, g_stackCount);
+
+    const bool moreRequested = added > 0 && through < g_stackCount;
 
     if (added == 0)
     {
@@ -4551,6 +4583,12 @@ static int AddModZones(const ZoneInfo* zones, int count, ZoneInfo* out)
             memcpy(g_stack, previous, (size_t)previousCount * sizeof(StackMod));
 
         g_stackCount = previousCount;
+    }
+    else if (moreRequested)
+    {
+        // Only the accepted prefix may redirect files. The next apply step
+        // reconstructs the requested stack from the preserved selection.
+        g_stackCount = through;
     }
 
     EndListWrite();
@@ -4562,7 +4600,7 @@ static int AddModZones(const ZoneInfo* zones, int count, ZoneInfo* out)
     ResetScriptClaims();
     SetLoaded(through);
 
-    if (added > 0 && through < g_stackCount)
+    if (moreRequested)
         g_applyWanted.store(true);
 
     for (int i = 0; i < added; ++i)
@@ -4593,34 +4631,103 @@ static bool FreesModZones(const ZoneInfo* zones, int count)
     return false;
 }
 
+static std::atomic<bool> g_waitLock{false};
+static uint64_t g_waitGeneration = 0;
+
+// Short copies and pure name comparisons only; never hold this lock across
+// a native loader call. Frame callbacks try once rather than waiting.
+struct WaitZoneLock
+{
+    bool held;
+    explicit WaitZoneLock(bool block = true) : held(!g_waitLock.exchange(true, std::memory_order_acquire))
+    {
+        while (block && !held)
+        {
+            sceKernelUsleep(100);
+            held = !g_waitLock.exchange(true, std::memory_order_acquire);
+        }
+    }
+    ~WaitZoneLock() { if (held) g_waitLock.store(false, std::memory_order_release); }
+    WaitZoneLock(const WaitZoneLock&) = delete;
+    WaitZoneLock& operator=(const WaitZoneLock&) = delete;
+};
+
+struct WaitZoneSnapshot
+{
+    uint64_t generation;
+    int count;
+    int from;
+    bool active;
+    char names[64][kNameMax];
+};
+
+static bool ReadWaitZones(WaitZoneSnapshot& out, bool block = false)
+{
+    WaitZoneLock lock(block);
+    if (!lock.held) return false;
+    out.generation = g_waitGeneration;
+    out.count = g_waitZoneCount;
+    out.from = g_waitFrom;
+    out.active = g_reloadCheck;
+    if (out.count >= 0 && out.count <= 64)
+        memcpy(out.names, g_waitZones, (size_t)out.count * kNameMax);
+    return true;
+}
+
 static void WaitForModZones(const ZoneInfo* zones, int count, int from)
 {
+    constexpr int capacity = (int)(sizeof(g_waitZones) / sizeof(g_waitZones[0]));
+    if (!zones || count <= 0 || count > kMaxZoneCall || from < 0)
+        return;
+
+    const uint64_t now = sceKernelGetProcessTime();
+    WaitZoneLock lock;
+    if (g_reloadCheck && (g_waitZoneCount < 0 || g_waitZoneCount > capacity))
+        return;
+
+    ++g_waitGeneration;
+    g_uiZoneWaitState.store(kUiZoneWaitPending, std::memory_order_release);
     if (!g_reloadCheck)
     {
         g_waitZoneCount = 0;
         g_waitFrom = from;
     }
     else if (from < g_waitFrom)
-    {
         g_waitFrom = from;
-    }
 
-    for (int i = 0; i < count && g_waitZoneCount < (int)(sizeof(g_waitZones) / sizeof(g_waitZones[0])); ++i)
+    for (int i = 0; i < count; ++i)
     {
         bool known = !zones[i].name;
-
         for (int k = 0; k < g_waitZoneCount && !known; ++k)
             known = EqualsNoCase(g_waitZones[k], zones[i].name);
 
         if (!known)
-            snprintf(g_waitZones[g_waitZoneCount++], kNameMax, "%s", zones[i].name);
+        {
+            // Do not publish a truncated list as ready. Existing timeout and
+            // level-transition paths recover from an invalid wait generation.
+            if (g_waitZoneCount == capacity)
+            {
+                g_waitZoneCount = -1;
+                break;
+            }
+            const int length = snprintf(g_waitZones[g_waitZoneCount], kNameMax, "%s", zones[i].name);
+            if (length < 0 || (size_t)length >= kNameMax)
+            {
+                g_waitZoneCount = -1;
+                break;
+            }
+            ++g_waitZoneCount;
+        }
     }
 
-    if (g_waitZoneCount > 0 && !g_inLevel)
+    if (g_waitZoneCount != 0 && !g_inLevel)
     {
         g_reloadCheck = true;
-        g_reloadSince = sceKernelGetProcessTime();
+        g_reloadSince = now;
+        g_uiZoneWaitState.store(kUiZoneWaitPending, std::memory_order_release);
     }
+    else
+        g_uiZoneWaitState.store(kUiZoneWaitIdle, std::memory_order_release);
 }
 
 static void TraceModTransition(const char* when, const char* level);
@@ -4763,7 +4870,7 @@ static uint64_t LoadXAssets_h(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4
                 snprintf(gpuContext.names[i], kNameMax, "%s", g_stack[i].mod.name);
             g_gpuLevelContext.Reset();
             g_gpuLevelContext.TryPush(gpuContext);
-            g_dvarReads.store(0, std::memory_order_release);
+            ResetDvarReadKeys();
 
             g_dispatches.Reset();
             g_dispatchSkipped.store(0, std::memory_order_relaxed);
@@ -4880,6 +4987,19 @@ static void AppendMods(const char (*names)[kNameMax], int wanted, int mode)
         memcpy(previous, g_stack, (size_t)previousCount * sizeof(StackMod));
 
     SetStack(names, wanted);
+    const int plannedCount = g_stackCount;
+    if (plannedCount < from)
+    {
+        if (previous)
+            memcpy(g_stack, previous, (size_t)previousCount * sizeof(StackMod));
+        g_stackCount = previousCount;
+        EndListWrite();
+        free(previous);
+        return;
+    }
+    // The planner may inspect the hidden tail, but file lookup workers must
+    // see only the accepted prefix, including during the native zone call.
+    g_stackCount = from;
     EndListWrite();
 
     if (from == 0)
@@ -4888,16 +5008,19 @@ static void AppendMods(const char (*names)[kNameMax], int wanted, int mode)
     int records = ZoneRecordsFree();
     int loads = 0;
 
-    for (int at = from; at < g_stackCount;)
+    for (int at = from; at < plannedCount;)
     {
         ZoneInfo zones[kMaxZoneCall];
         int through = at;
-        const int count = StackEntries(at, mode, zones, kExpandedZones / 2, &records, &through);
+        BeginListWrite();
+        const int count = StackEntries(at, mode, zones, kExpandedZones / 2, &records, &through, plannedCount);
+        g_stackCount = through;
+        if (through != at)
+            SetLoaded(through);
+        EndListWrite();
 
         if (through == at)
             break;
-
-        SetLoaded(through);
 
         for (int i = 0; i < count; ++i)
             T7Log_Write("[Mods] %s loads now (%s is already loaded)", zones[i].name, k_modeCommons[mode]);
@@ -4912,23 +5035,12 @@ static void AppendMods(const char (*names)[kNameMax], int wanted, int mode)
         at = through;
     }
 
-    if (g_loadedCount < g_stackCount)
+    if (g_loadedCount == from && from < plannedCount)
     {
         BeginListWrite();
-
-        if (g_loadedCount == from)
-        {
-            if (previous)
-                memcpy(g_stack, previous, (size_t)previousCount * sizeof(StackMod));
-
-            g_stackCount = previousCount;
-        }
-        else
-        {
-            // Only the accepted prefix can provide file redirects.
-            g_stackCount = g_loadedCount;
-        }
-
+        if (previous)
+            memcpy(g_stack, previous, (size_t)previousCount * sizeof(StackMod));
+        g_stackCount = previousCount;
         EndListWrite();
     }
 
@@ -5247,20 +5359,25 @@ static void NoteUnshown(const char* name)
 
 static void PruneWaitZones()
 {
+    WaitZoneSnapshot snapshot{};
+    if (!ReadWaitZones(snapshot, true) || snapshot.count < 0 || snapshot.count > 64)
+        return;
+
     int kept = 0;
-
-    for (int i = 0; i < g_waitZoneCount; ++i)
+    for (int i = 0; i < snapshot.count; ++i)
     {
-        if (ZoneStateOf(g_waitZones[i]) == 0)
+        if (ZoneStateOf(snapshot.names[i]) == 0)
             continue;
-
         if (kept != i)
-            memcpy(g_waitZones[kept], g_waitZones[i], kNameMax);
-
+            memcpy(snapshot.names[kept], snapshot.names[i], kNameMax);
         ++kept;
     }
 
+    WaitZoneLock lock;
+    if (snapshot.generation != g_waitGeneration) return;
+    memcpy(g_waitZones, snapshot.names, (size_t)kept * kNameMax);
     g_waitZoneCount = kept;
+    ++g_waitGeneration;
 }
 
 static bool StackModReady(int index, int mode)
@@ -5515,6 +5632,35 @@ static void TraceMapFastfilePreflight(const char* level)
 }
 #endif
 
+static void TraceAssetRegistryState(const char* when)
+{
+#ifdef _DEBUG
+    // Verified against the PS4 ELF: the allocator loads the shared head and
+    // updates the allocated/high-water counters at these RIP-relative sites.
+    constexpr uintptr_t headCheck = 0x8583D4;
+    constexpr uintptr_t countCheck = 0x8583FA;
+    constexpr uintptr_t countsAt = 0x5D26720;
+    static const uint8_t headSignature[] = { 0x4C, 0x8B, 0x3D, 0x3D, 0xE3, 0x4C, 0x05, 0x4D, 0x85, 0xFF };
+    static const uint8_t countSignature[] = { 0x8B, 0x05, 0x20, 0xE3, 0x4C, 0x05, 0x8B, 0x0D, 0x1E, 0xE3, 0x4C, 0x05,
+        0xFF, 0xC0, 0x39, 0xC8, 0x89, 0x05, 0x10, 0xE3, 0x4C, 0x05, 0x0F, 0x4C, 0xC1, 0x89, 0x05, 0x0B, 0xE3, 0x4C, 0x05 };
+    if (!g_base || !RangeReadable(g_base + headCheck, sizeof(headSignature)) ||
+        memcmp((const void*)(g_base + headCheck), headSignature, sizeof(headSignature)) != 0 ||
+        !RangeReadable(g_base + countCheck, sizeof(countSignature)) ||
+        memcmp((const void*)(g_base + countCheck), countSignature, sizeof(countSignature)) != 0 ||
+        !RangeReadable(g_base + countsAt, 2 * sizeof(uint32_t)))
+        return;
+    uint32_t counts[2];
+    memcpy(counts, (const void*)(g_base + countsAt), sizeof(counts));
+    // These are observational counters; native workers can change them while
+    // sampling. Do not use them to gate loading, infer free-list ownership, or
+    // decide that a reserve mapping is safe.
+    T7Log_Write("[AssetRegistry] %s: allocated=%u high-water=%u stock-slots=%d",
+                when ? when : "snapshot", counts[0], counts[1], kAssetHashSize);
+#else
+    (void)when;
+#endif
+}
+
 static void TraceBgCacheState(const char* when)
 {
 #ifdef _DEBUG
@@ -5540,6 +5686,7 @@ static void TraceModTransition(const char* when, const char* level)
 {
 #ifdef _DEBUG
     if (!g_base) return;
+    TraceAssetRegistryState(when);
     TraceBgCacheState(when);
     if (level && strcmp(level, "core_frontend") != 0 && strcmp(when, "before level zones") == 0)
         TraceMapFastfilePreflight(level);
@@ -5554,6 +5701,8 @@ static void TraceModTransition(const char* when, const char* level)
         zoneLoaded[i] = ZoneLoaded(k_modZones[i]);
         if (zoneLoaded[i]) modZones |= 1u << i;
     }
+    WaitZoneSnapshot waitSnapshot{};
+    const bool waitObserved = ReadWaitZones(waitSnapshot);
     const uint32_t sessionBits = *(const uint32_t*)(g_base + kSessionModes);
     T7Log_Write("[Transition] %s %s: session=%s bits=0x%X loaded-common=%s selected=%d loaded=%d "
                 "core-mod=%d zm-mod=%d mp-mod=%d cp-mod=%d mod-zone-mask=0x%X "
@@ -5561,7 +5710,8 @@ static void TraceModTransition(const char* when, const char* level)
                 when, level ? level : "(none)", sessionMode > 0 ? k_modeCommons[sessionMode] : "unknown",
                 sessionBits, loadedMode > 0 ? k_modeCommons[loadedMode] : "none", wanted, g_loadedCount,
                 zoneLoaded[0] ? 1 : 0, zoneLoaded[1] ? 1 : 0, zoneLoaded[2] ? 1 : 0, zoneLoaded[3] ? 1 : 0,
-                modZones, ModeCommonOnTop() ? 1 : 0, g_reloadCheck ? 1 : 0, g_waitZoneCount,
+                modZones, ModeCommonOnTop() ? 1 : 0, waitObserved ? (waitSnapshot.active ? 1 : 0) : -1,
+                waitObserved ? waitSnapshot.count : -1,
                 g_applyWanted.load(std::memory_order_acquire) ? 1 : 0);
     T7Log_Write("[LuaRetention] transition fallback lookups=%u",
                 g_modLuaFallbackRetains.load(std::memory_order_relaxed));
@@ -5611,6 +5761,10 @@ static uint64_t LoadLevelZones_h(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t
     return result;
 }
 
+#ifdef _DEBUG
+static std::atomic<uint32_t> g_streamRejectDiagnosticCount{0};
+#endif
+
 static uint64_t BlockJob_h(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6,
                            double x0, double x1, double x2, double x3, double x4, double x5, double x6, double x7)
 {
@@ -5624,15 +5778,21 @@ static uint64_t BlockJob_h(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, u
         const uint32_t stored = *(uint32_t*)(slot + 0x40030);
         const uint64_t ring = *(uint64_t*)(g_base + kReadRing);
 
-        // Subtraction-based range validation avoids wrapping either end
-        // of the ring or the requested length on malformed stream blocks.
-        const bool outside = hashed && (!ring || data < ring ||
-                                      data - ring >= 0xA00000 ||
-                                      hashed > 0xA00000 - (data - ring));
-        const bool odd = (hashed > stored && hashed - stored > 3) || unpacked > 0x40000;
+        // Preserve the existing rejection policy; this helper only names the
+        // branch so DEBUG diagnostics can explain why the job was cleared.
+        const StreamGuard::RejectReason reason = StreamGuard::Evaluate(ring, data, unpacked, hashed, stored);
 
-        if (outside || odd)
+        if (reason != StreamGuard::RejectReason::None)
         {
+#ifdef _DEBUG
+            if (StreamGuard::TryClaimDiagnostic(g_streamRejectDiagnosticCount))
+            {
+                T7Log_Write("[Trace] event=stream-block-rejected reason=%s ring=%llX slot=%llX data=%llX unpacked=%u hashed=%u stored=%u",
+                            reason == StreamGuard::RejectReason::OutsideRing ? "outside-ring" : "invalid-lengths",
+                            (unsigned long long)ring, (unsigned long long)slot, (unsigned long long)data,
+                            (unsigned)unpacked, (unsigned)hashed, (unsigned)stored);
+            }
+#endif
             *(uint32_t*)(slot + 0x4002C) = 0;
             *(uint32_t*)(slot + 0x40028) = 0;
         }
@@ -8060,7 +8220,7 @@ void T7Maps_FrameWork()
 {
     using namespace T7Maps;
 
-    if (!g_base)
+    if (!g_base || g_waitLock.load(std::memory_order_acquire))
         return;
 
     if (g_frontendApplyPending && sceKernelGetProcessTime() - g_frontendApplySince > kModLoadWaitUs)
@@ -8073,8 +8233,17 @@ void T7Maps_FrameWork()
 
     if (g_frontendApplyLoading && !g_reloadCheck && !AnyZoneLoading())
     {
-        g_frontendApplyLoading = false;
-        T7Log_Write("[Mods] frontend handoff completed without additional mod zones");
+        bool completed = false;
+        {
+            WaitZoneLock lock(false);
+            if (lock.held && !g_reloadCheck && g_frontendApplyLoading && !g_frontendApplying)
+            {
+                g_frontendApplyLoading = false;
+                completed = true;
+            }
+        }
+        if (completed)
+            T7Log_Write("[Mods] frontend handoff completed without additional mod zones");
     }
 
 #ifdef _DEBUG
@@ -8097,60 +8266,95 @@ void T7Maps_FrameWork()
     else if (g_prefetchWanted.exchange(false))
         PrefetchMods();
 
-    if (!g_reloadCheck)
-    {
-        SetRefreshOnClose(false);
+    WaitZoneSnapshot snapshot{};
+    if (!ReadWaitZones(snapshot))
         return;
-    }
 
-    if (g_inLevel)
+    if (!snapshot.active || g_inLevel)
     {
-        g_reloadCheck = false;
-        g_reloadForced = false;
+        WaitZoneLock lock(false);
+        if (!lock.held || snapshot.generation != g_waitGeneration)
+            return;
+        if (snapshot.active)
+        {
+            g_reloadCheck = false;
+            g_uiZoneWaitState.store(kUiZoneWaitIdle, std::memory_order_release);
+            g_reloadForced = false;
+            ++g_waitGeneration;
+        }
         SetRefreshOnClose(false);
         return;
     }
 
     int ready = 0;
+    const int waitCount = snapshot.count;
+    const bool validWaitCount = waitCount >= 0 && waitCount <= 64;
+    if (validWaitCount)
+        for (int i = 0; i < waitCount; ++i)
+            ready += ZoneStateOf(snapshot.names[i]) >= 2 ? 1 : 0;
 
-    for (int i = 0; i < g_waitZoneCount; ++i)
-        ready += ZoneStateOf(g_waitZones[i]) >= 2 ? 1 : 0;
-
-    if (ready != g_readyZones)
+    const bool waiting = !validWaitCount || ready < waitCount || AnyZoneLoading();
+    const uint64_t now = sceKernelGetProcessTime();
+    bool ui = false;
+    if (!waiting)
     {
-        g_readyZones = ready;
-        g_modsLuaDirty.store(true);
+        // Native and claim lookups stay outside the wait lock.
+        for (int i = snapshot.from; i < g_stackCount && !ui; ++i)
+            ui = IsUiMod(g_stack[i].mod.name);
     }
 
-    if (ready < g_waitZoneCount || AnyZoneLoading())
+    bool frontendApplied = false;
+    bool forced = false;
+    bool timedOut = false;
     {
-        if (!g_reloadHeld && sceKernelGetProcessTime() - g_reloadSince > kModLoadWaitUs)
+        WaitZoneLock lock(false);
+        if (!lock.held || snapshot.generation != g_waitGeneration || g_inLevel)
+            return;
+
+        if (ready != g_readyZones)
         {
-            T7Log_Write("[Mods] the new mods are still loading after 60 s; their menus show after your next match");
-            g_reloadCheck = false;
-            g_reloadForced = false;
+            g_readyZones = ready;
+            g_modsLuaDirty.store(true);
         }
 
-        return;
+        if (waiting)
+        {
+            g_uiZoneWaitState.store(kUiZoneWaitPending, std::memory_order_release);
+            const uint64_t since = g_reloadSince.load(std::memory_order_acquire);
+            if (!g_reloadHeld && now >= since && now - since > kModLoadWaitUs)
+            {
+                g_reloadCheck = false;
+                g_uiZoneWaitState.store(kUiZoneWaitIdle, std::memory_order_release);
+                g_reloadForced = false;
+                ++g_waitGeneration;
+                timedOut = true;
+            }
+        }
+        else
+        {
+            frontendApplied = g_frontendApplyLoading;
+            forced = g_reloadForced;
+            ui = ui || forced;
+            if (g_reloadHeld)
+            {
+                g_uiZoneWaitState.store(kUiZoneWaitHeldReady, std::memory_order_release);
+                SetRefreshOnClose(ui);
+                return;
+            }
+
+            g_uiZoneWaitState.store(kUiZoneWaitIdle, std::memory_order_release);
+            g_reloadCheck = false;
+            g_reloadForced = false;
+            g_frontendApplyLoading = false;
+            ++g_waitGeneration;
+            SetRefreshOnClose(false);
+        }
     }
 
-    const bool frontendApplied = g_frontendApplyLoading;
-    const bool forced = g_reloadForced;
-    bool ui = forced;
-
-    for (int i = g_waitFrom; i < g_stackCount && !ui; ++i)
-        ui = IsUiMod(g_stack[i].mod.name);
-
-    if (g_reloadHeld)
-    {
-        SetRefreshOnClose(ui);
+    if (timedOut)
+        T7Log_Write("[Mods] the new mods are still loading after 60 s; their menus show after your next match");
+    if (waiting)
         return;
-    }
-
-    g_reloadCheck = false;
-    g_reloadForced = false;
-    g_frontendApplyLoading = false;
-    SetRefreshOnClose(false);
 
     if (frontendApplied)
     {
@@ -8403,7 +8607,11 @@ bool T7Maps_NeedsLuaRetention(const char* name)
 bool T7Maps_UiTransitionBusy()
 {
     using namespace T7Maps;
-    return g_base && (g_frontendApplyPending || g_frontendApplying || g_frontendApplyLoading || AnyZoneLoading());
+    if (!g_base)
+        return false;
+
+    const bool queuedZonesBusy = g_uiZoneWaitState.load(std::memory_order_acquire) == kUiZoneWaitPending;
+    return g_waitLock.load(std::memory_order_acquire) || queuedZonesBusy || g_frontendApplyPending || g_frontendApplying || g_frontendApplyLoading || AnyZoneLoading();
 }
 
 static_assert(T7Maps::kNameMax == kT7ShareName, "shared names use the map name size");
@@ -8509,14 +8717,15 @@ bool T7Maps_SessionModsReady()
 {
     using namespace T7Maps;
 
-    if (!g_base || g_sessionModCount < 0 || g_loadedCount != g_sessionModCount || AnyZoneLoading())
+    if (!g_base || g_sessionModCount < 0 || g_loadedCount != g_sessionModCount ||
+        g_stackCount != g_sessionModCount || T7Maps_UiTransitionBusy())
         return false;
 
     if (g_sessionModCount == 0)
         return true;
 
     const int mode = LoadedModeCommon();
-    if (mode < 1 || mode != SessionModeCommon() || g_stackCount != g_sessionModCount)
+    if (mode < 1 || mode != SessionModeCommon())
         return false;
 
     for (int i = 0; i < g_sessionModCount; ++i)
