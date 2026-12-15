@@ -1029,6 +1029,19 @@ static const char k_pcUtilLua[] =
     "rawset(_G, 'PCUtil', util)\n"
     "if type(cod) == 'table' then rawset(cod, 'PCUtil', util) end\n";
 
+// The modded loading HUD can require this PC predicate before the full
+// frontend aliases or LobbyUtils are installed. Preserve existing providers.
+static const char k_earlyUsermapPredicateLua[] =
+    "local G = _G\n"
+    "if rawget(G, 'Mods_IsUsingUsermap') == nil then\n"
+    "  rawset(G, 'Mods_IsUsingUsermap', function()\n"
+    "    local e = rawget(G, 'Engine')\n"
+    "    if type(e) ~= 'table' or type(e.GetCurrentMap) ~= 'function' then return false end\n"
+    "    local ok, map = pcall(e.GetCurrentMap)\n"
+    "    return ok and type(map) == 'string' and map ~= '' and map ~= 'core_frontend'\n"
+    "  end)\n"
+    "end\n";
+
 static const char k_globalAliasLua[] =
     "local G = _G\n"
     "local cod, lui, engine = rawget(G, 'CoD'), rawget(G, 'LUI'), rawget(G, 'Engine')\n"
@@ -3265,6 +3278,7 @@ static uint64_t Require_h(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, ui
     if (!g_frontendInjectionBlocked.load(std::memory_order_acquire) &&
         L && L == *(const uintptr_t*)(g_base + kLuaState) && T7Maps_UsingMods() && UiTryLock())
     {
+        RunLuaOn(L, k_earlyUsermapPredicateLua, "=bo3customs_usermap_predicate");
         RunLuaOn(L, T7Maps_ModFilesLua(), "=bo3customs_mod_files");
         RunLuaOn(L, k_lobbyTargetLua, "=bo3customs_lobby_target");
         RunLuaOn(L, k_lobbyParityLua, "=bo3customs_lobby");
