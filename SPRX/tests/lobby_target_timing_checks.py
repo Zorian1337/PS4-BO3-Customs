@@ -16,8 +16,33 @@ shim = "".join(ast.literal_eval(value) for value in re.findall(r'"(?:[^"\\]|\\.)
 hook = source.split("static uint64_t Require_h(", 1)[1].split("static void", 1)[0]
 call = hook.index("((Passthrough_t)g_requireOriginal)")
 assert hook.index('k_lobbyTargetLua') < call < hook.rindex('k_lobbyTargetLua')
+assert hook.index('k_earlyUsermapPredicateLua') < hook.index('T7Maps_ModFilesLua()') < call
+predicate_block = source.split("static const char k_earlyUsermapPredicateLua[] =", 1)[1].split(";", 1)[0]
+predicate = "".join(ast.literal_eval(value) for value in re.findall(r'"(?:[^"\\]|\\.)*"', predicate_block))
 assert 'return result;' in hook
-fixture = r'''local apply = assert(loadstring(SHIM))
+fixture = r'''local function bootstrap(engine, existing)
+    local env = setmetatable({Engine=engine, Mods_IsUsingUsermap=existing}, {__index=_G})
+    env._G = env
+    local fn = assert(loadstring(PREDICATE))
+    setfenv(fn, env)
+    fn()
+    local provider = env.Mods_IsUsingUsermap
+    fn()
+    assert(env.Mods_IsUsingUsermap == provider)
+    return env
+end
+local map = bootstrap({GetCurrentMap=function() return "zm_blood_run" end})
+assert(map.Mods_IsUsingUsermap() == true)
+map.Engine.GetCurrentMap = function() return "core_frontend" end
+assert(map.Mods_IsUsingUsermap() == false)
+assert(bootstrap(nil).Mods_IsUsingUsermap() == false)
+assert(bootstrap(false).Mods_IsUsingUsermap() == false)
+assert(bootstrap({GetCurrentMap=function() error("not ready") end}).Mods_IsUsingUsermap() == false)
+local original = function() return "original provider" end
+assert(bootstrap({}, original).Mods_IsUsingUsermap == original)
+assert(bootstrap({}, false).Mods_IsUsingUsermap == false)
+print("PASS: loading HUD predicate is available early without replacing existing providers")
+local apply = assert(loadstring(SHIM))
 LobbyData = nil
 apply()
 LobbyData = false
@@ -52,7 +77,7 @@ build = root / 'build'
 build.mkdir(exist_ok=True)
 with tempfile.TemporaryDirectory(prefix='lobby-target-', dir=build) as temporary:
     path = Path(temporary) / 'test.lua'
-    path.write_text('local SHIM = [====[' + shim + ']====]\n' + fixture, encoding='utf-8')
+    path.write_text('local SHIM = [====[' + shim + ']====]\nlocal PREDICATE = [====[' + predicate + ']====]\n' + fixture, encoding='utf-8')
     runner = os.environ.get('BO3_LUA_RUNNER') or os.environ.get('LUA_RUNNER') or shutil.which('lua5.1') or shutil.which('luajit') or shutil.which('lua')
     if not runner:
         raise SystemExit('Set BO3_LUA_RUNNER to an existing Lua 5.1-compatible executable')
