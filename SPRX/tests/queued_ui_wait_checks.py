@@ -10,7 +10,7 @@ def extract(start, end):
     pos = source.index(start)
     return source[pos:source.index(end, pos)]
 
-wait = extract('static void WaitForModZones(', 'static void TraceModTransition(')
+wait = extract('static std::atomic<bool> g_waitLock' if 'static std::atomic<bool> g_waitLock' in source else 'static void WaitForModZones(', 'static void TraceModTransition(')
 frame = extract('void T7Maps_FrameWork()', 'bool T7Maps_DllModLoaded()')
 busy = extract('bool T7Maps_UiTransitionBusy()', 'static_assert(T7Maps::kNameMax')
 prune = extract('static void PruneWaitZones()', 'static bool StackModReady(')
@@ -23,15 +23,17 @@ fixture = r'''
 #include <cstdio>
 #include <cstring>
 #include <strings.h>
+#include <thread>
 namespace T7Maps {
 constexpr int kNameMax=56, kMaxZoneCall=32;
 struct ZoneInfo {const char* name; int allocFlags; int freeFlags;};
 struct Entry {struct {char name[kNameMax];} mod;};
 static uintptr_t g_base=1;
-static bool g_reloadCheck=false,g_reloadHeld=true,g_reloadForced=false,g_inLevel=false;
+static std::atomic<bool> g_reloadCheck{false},g_reloadHeld{true},g_reloadForced{false},g_inLevel{false};
 static bool g_frontendApplyPending=false,g_frontendApplying=false,g_frontendApplyLoading=false;
 static bool g_loadOriginal=true;
-static uint64_t g_frontendApplySince=0,g_reloadSince=0,now=0;
+static uint64_t g_frontendApplySince=0,now=0;
+static std::atomic<uint64_t> g_reloadSince{0};
 static constexpr uint64_t kModLoadWaitUs=60000000;
 static std::atomic<bool> g_applyWanted{false},g_prefetchWanted{false},g_modsLuaDirty{false};
 static char g_waitZones[64][kNameMax];
@@ -41,13 +43,19 @@ static bool loading=false,allReady=false,inspectProducer=false,producerBusy=fals
 static int comparisons=0,refreshes=0,reloads=0;
 static bool refresh=false;
 static uint64_t sceKernelGetProcessTime(){return now;}
+[[maybe_unused]] static void sceKernelUsleep(int){std::this_thread::yield();}
 static void T7Log_Write(const char*,...){}
 static bool AnyZoneLoading(){return loading;}
 static bool ModHooksReady(){return true;}
 static void ApplyModsNow(){}
 static void PrefetchMods(){}
 static void SetRefreshOnClose(bool on){refresh=on;++refreshes;}
-static int ZoneStateOf(const char*){return allReady?2:0;}
+static bool injectZoneRequest=false;
+static void WaitForModZones(const ZoneInfo*,int,int);
+static int ZoneStateOf(const char*){
+    if(injectZoneRequest){injectZoneRequest=false; ZoneInfo later{"later_mod",0,0}; WaitForModZones(&later,1,0);}
+    return allReady?2:0;
+}
 static bool IsUiMod(const char*){return true;}
 static void ReloadFrontend(const char*){++reloads;}
 PUBLICATION_STATE
@@ -117,6 +125,32 @@ int main(){
     T7Maps_FrameWork(); assert(!g_reloadCheck && !T7Maps_UiTransitionBusy());
     WaitForModZones(&another,1,0); assert(g_waitZoneCount==1 && T7Maps_UiTransitionBusy());
     allReady=false; PruneWaitZones(); assert(g_waitZoneCount==0);
+    // A zone request arriving during an old readiness scan must remain pending.
+    g_reloadCheck=false; g_reloadHeld=true; allReady=true;
+    WaitForModZones(&another,1,0); injectZoneRequest=true;
+    T7Maps_FrameWork();
+    assert(g_reloadCheck && T7Maps_UiTransitionBusy() && g_waitZoneCount==2);
+    T7Maps_FrameWork(); assert(!T7Maps_UiTransitionBusy());
+    // A prune based on an obsolete snapshot must not delete the later request.
+    g_reloadCheck=false; allReady=false;
+    WaitForModZones(&another,1,0); injectZoneRequest=true; PruneWaitZones();
+    bool found=false;
+    for(int i=0;i<g_waitZoneCount;++i) found|=strcmp(g_waitZones[i],"later_mod")==0;
+    assert(found && T7Maps_UiTransitionBusy());
+    // Competing producers must preserve every distinct accepted name.
+    g_reloadCheck=false;
+    char names[65][32]; ZoneInfo many[65]{};
+    for(int i=0;i<65;++i){snprintf(names[i],sizeof names[i],"zone%d",i);many[i].name=names[i];}
+    std::thread left([&]{WaitForModZones(many,32,0);});
+    std::thread right([&]{WaitForModZones(many+32,32,0);});
+    left.join();right.join();assert(g_waitZoneCount==64);
+    for(int i=0;i<64;++i){bool present=false;for(int k=0;k<64;++k)present|=strcmp(names[i],g_waitZones[k])==0;assert(present);}
+    WaitForModZones(many,1,0);assert(g_waitZoneCount==64);
+    WaitForModZones(many+64,1,0);assert(g_waitZoneCount==-1);
+    allReady=true;T7Maps_FrameWork();assert(T7Maps_UiTransitionBusy());
+    g_reloadHeld=false;now+=kModLoadWaitUs+1;
+    T7Maps_FrameWork();assert(!T7Maps_UiTransitionBusy() && !g_reloadCheck);
+    std::puts("PASS: newer requests survive stale readiness/pruning, concurrent producers and full-list overflow");
     g_base=0;assert(!T7Maps_UiTransitionBusy());
     std::puts("PASS: queued producer, early frame, held overlay readiness, repeat request, timeout, invalid counts and native handoff");
 }
@@ -124,5 +158,5 @@ int main(){
 with tempfile.TemporaryDirectory(prefix='bo3-queued-ui-') as folder:
     cpp, exe = Path(folder)/'test.cpp', Path(folder)/'test'
     cpp.write_text(fixture)
-    subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-Wall','-Wextra','-Werror','-g','-fsanitize=address,undefined','-fno-omit-frame-pointer','-no-pie',str(cpp),'-o',str(exe)],check=True)
+    subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-Wall','-Wextra','-Werror','-g','-fsanitize=address,undefined','-fno-omit-frame-pointer','-no-pie','-pthread',str(cpp),'-o',str(exe)],check=True)
     subprocess.run([str(exe)],check=True)
