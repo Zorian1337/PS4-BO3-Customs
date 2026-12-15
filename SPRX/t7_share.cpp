@@ -2893,7 +2893,11 @@ static bool Fetch(Link& link, int id, const Entry& entry, const char* target, ch
 {
     SceKernelStat st;
 
-    if (sceKernelStat(target, &st) == 0 && (uint64_t)st.st_size == entry.size)
+    // The legacy manifest has lengths but no content digest. A newly
+    // acquired mod must not inherit an abandoned file from another revision.
+    // Preserve existing usermap resume behavior; mod acquisition starts fresh.
+    const bool allowResume = entry.kind < 0;
+    if (allowResume && sceKernelStat(target, &st) == 0 && (uint64_t)st.st_size == entry.size)
     {
         g_done.fetch_add(entry.size);
         return true;
@@ -2910,7 +2914,7 @@ static bool Fetch(Link& link, int id, const Entry& entry, const char* target, ch
 
     uint64_t offset = 0;
 
-    if (sceKernelStat(part, &st) == 0)
+    if (allowResume && sceKernelStat(part, &st) == 0)
     {
         if (st.st_size > 0 && (uint64_t)st.st_size <= entry.size)
             offset = (uint64_t)st.st_size;
@@ -3001,6 +3005,9 @@ static bool Fetch(Link& link, int id, const Entry& entry, const char* target, ch
 
     if (problem)
         return Fail("%s", g_stop.load() ? "the download was cancelled" : problem);
+
+    if (sceKernelStat(part, &st) != 0 || st.st_size < 0 || (uint64_t)st.st_size != entry.size)
+        return Fail("the downloaded length of %s does not match the host's list", entry.rel);
 
     if (sceKernelRename(part, target) < 0)
         return Fail("this console could not save %s", entry.rel);
