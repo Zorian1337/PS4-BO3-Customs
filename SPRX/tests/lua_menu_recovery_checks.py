@@ -84,6 +84,9 @@ assert(writes==3)
 BO3CustomsChosenMods={"ds4c"}
 assert(not pcall(UI.Toggle,menu,0,"ds4c"))
 assert(writes==4)
+-- The previously queued unload completes before the independent failure case.
+UI.Applied("!off",0,"off")
+assert(UI.pending==nil)
 -- A failed native request must not make the UI claim a different selection.
 UI.SetChosen=function(list) BO3CustomsChosenMods=list end
 UI.SetStatus=function(message) assert(type(message)=="string") end
@@ -120,6 +123,14 @@ UI.Toggle(menu,0,"extra")
 UI.Toggle(menu,0,"another")
 UI.Applied("ds4c,extra,another",-1,"unsupported")
 assert(#BO3CustomsChosenMods==1 and BO3CustomsChosenMods[1]=="ds4c", "rollback restored an unconfirmed stack")
+-- A failed newer dvar write cannot discard the earlier outstanding request.
+UI.Toggle(menu,0,"extra")
+local earlier=UI.pending
+engine.SetDvar=function() error("native dvar unavailable") end
+UI.Toggle(menu,0,"another")
+assert(UI.pending==earlier and BO3CustomsChosenMods==earlier.optimistic)
+UI.Applied("ds4c,extra",-1,"unsupported")
+assert(UI.pending==nil and #BO3CustomsChosenMods==1 and BO3CustomsChosenMods[1]=="ds4c")
 print("PASS: unload routes only owned menus, delegates other contexts, protects host choices and preserves selection on native request failure")
 '''
 subprocess.run([lua, "-"], input=mod_fixture, text=True, cwd=root, check=True)
