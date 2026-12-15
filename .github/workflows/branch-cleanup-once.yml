@@ -83,7 +83,7 @@ jobs:
             {
               "branch": "reimplement-dev69-stream-guard",
               "commit": "78ef4c33247d2d60a501420f576dff5fb4404185",
-              "pr": null
+              "pr": None
             }
           ]
           def api(path, method='GET'):
