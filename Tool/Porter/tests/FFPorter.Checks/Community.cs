@@ -354,7 +354,7 @@ internal static class CommunityChecks
         Program.Check(error == null && File.Exists(Path.Combine(output, "mp_flat", "mp_flat.ff")) && File.Exists(Path.Combine(output, "mp_flat", "snd", "all", "mp_flat.all.sabl")),
             "a single-file zip with no top folder, size or checksum works too");
 
-        string modFolder = Path.Combine(output, "mods", "coolmod");
+        string modFolder = Path.Combine(scratch, "out", "mods", "coolmod");
         error = Fails(() => CommunityDownloader.DownloadAsync(Map("coolmod"), modFolder, reporter, Log, new PauseGate(), default));
         Program.Check(error == null && modFiles.All(pair => File.ReadAllBytes(Path.Combine(output, "mods", pair.Key.Replace('/', '\\'))).AsSpan().SequenceEqual(pair.Value))
             && !File.Exists(Path.Combine(output, "coolmod", "core_mod.ff")), $"a mod unpacks into mods\\<mod> with its zones ({error?.Message ?? "ok"})");
