@@ -8561,14 +8561,15 @@ bool T7Maps_SessionModsReady()
 {
     using namespace T7Maps;
 
-    if (!g_base || g_sessionModCount < 0 || g_loadedCount != g_sessionModCount || AnyZoneLoading())
+    if (!g_base || g_sessionModCount < 0 || g_loadedCount != g_sessionModCount ||
+        g_stackCount != g_sessionModCount || T7Maps_UiTransitionBusy())
         return false;
 
     if (g_sessionModCount == 0)
         return true;
 
     const int mode = LoadedModeCommon();
-    if (mode < 1 || mode != SessionModeCommon() || g_stackCount != g_sessionModCount)
+    if (mode < 1 || mode != SessionModeCommon())
         return false;
 
     for (int i = 0; i < g_sessionModCount; ++i)
