@@ -2194,6 +2194,12 @@ static void ShowShare()
     if ((!visible && !shown) || !UiUp() || !UiTryLock())
         return;
 
+    if (T7Maps_UiTransitionBusy())
+    {
+        UiUnlock();
+        return;
+    }
+
     if (UiUp())
     {
         if (DvarOn("bo3customs_share_cancel"))
@@ -2246,6 +2252,12 @@ static void InjectScripts()
 {
     if (!UiUp() || !UiTryLock())
         return;
+
+    if (T7Maps_UiTransitionBusy())
+    {
+        UiUnlock();
+        return;
+    }
 
     if (UiUp())
     {
@@ -3216,6 +3228,12 @@ static void CheckMenus()
     if (!UiUp() || !UiTryLock())
         return;
 
+    if (T7Maps_UiTransitionBusy())
+    {
+        UiUnlock();
+        return;
+    }
+
     bool broken = false;
 
     if (UiUp())
@@ -3451,6 +3469,12 @@ static void AddPcUtil()
     const uint32_t interval = T7Maps_InLevel() ? 30u : 6u;
     if (L == 0 || (!fresh && !g_forceInject && (g_ticks % interval) != 0) || !UiUp() || !UiTryLock())
         return;
+
+    if (T7Maps_UiTransitionBusy())
+    {
+        UiUnlock();
+        return;
+    }
 
     if (UiUp())
     {
@@ -3725,6 +3749,12 @@ void T7Lua_TraceState(const char* reason)
     if (!UiTryLock())
     {
         T7Log_Write("[Transition] UI snapshot (%s): busy; no Lua inspected", reason);
+        return;
+    }
+    if (T7Maps_UiTransitionBusy())
+    {
+        UiUnlock();
+        T7Log_Write("[Transition] UI snapshot (%s): transition began after lock; no Lua inspected", reason);
         return;
     }
     TraceStateLocked(reason);
