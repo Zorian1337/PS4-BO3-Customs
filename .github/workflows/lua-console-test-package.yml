@@ -21,3 +21,5 @@ jobs:
           path: package/
           if-no-files-found: error
           retention-days: 14
+
+# Packaging only: no SPRX build or release.
