@@ -39,7 +39,8 @@ using FindAsset_t = uint64_t (*)(uint64_t,const char*,uint64_t,uint64_t);
 static constexpr size_t kSlotName=304, kSlotInUse=368;
 static constexpr size_t kStateTop=72, kStateBase=80;
 static constexpr uint32_t kTypeLightUserdata=2, kTypeUserdata=7;
-static constexpr uint32_t kMaxElements=0x4E20;\nstatic constexpr int kRetiredPictureMax=256;
+static constexpr uint32_t kMaxElements=0x4E20;
+static constexpr int kRetiredPictureMax=256;
 static constexpr uintptr_t kGenerations=0x1000, kElements=0x2000, kStreamedDraw=0x7000, kFindAsset=0x8000;
 static constexpr int kImageType=9;
 static constexpr size_t kImageStreamed=250, kElementFlags=16, kElementImage=208;
@@ -47,13 +48,16 @@ static constexpr size_t kElementStreaming=216, kElementUpdate=272;
 struct Picture { char name[96]; uint64_t image; uint64_t retryAfter; bool failureLogged; };
 static uintptr_t g_base;
 static Picture g_pictures[1];
+static Picture g_retiredPictures[kRetiredPictureMax];
+static uint32_t g_retiredPictureNext=0;
 static int g_pictureCount=1;
 static FindAsset_t g_findAsset=nullptr;
 static void* g_setImageOriginal=nullptr;
 static uint64_t SetImage_h(uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t,
                            double,double,double,double,double,double,double,double);
 static bool RangeReadable(uintptr_t p,size_t) { return p != 0; }
-static unsigned nativeCalls=0, whiteLookups=0;\nstatic bool whiteAvailable=true;
+static unsigned nativeCalls=0, whiteLookups=0;
+static bool whiteAvailable=true;
 static uint64_t expected[6];
 static uint64_t Native(uint64_t a,uint64_t b,uint64_t c,uint64_t d,uint64_t e,uint64_t f,
                        double x0,double x1,double x2,double x3,double x4,double x5,double x6,double x7)
@@ -181,7 +185,7 @@ def main():
         source = temp / "image_lifetime.cpp"
         binary = temp / "image_lifetime"
         source.write_text(PREFIX + PICTURE_LOOKUP + "\n" + STILL_OURS + "\n" +
-                          ELEMENT_ARGUMENT + "\n" + SET_IMAGE + "\n" + MAIN)
+                          RETIRE_PICTURE + "\n" + ELEMENT_ARGUMENT + "\n" + SET_IMAGE + "\n" + MAIN)
         subprocess.run([
             "g++", "-std=c++20", "-Wall", "-Wextra", "-Werror", "-O1",
             "-fsanitize=address,undefined", str(source), "-o", str(binary)
