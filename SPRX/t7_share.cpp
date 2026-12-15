@@ -1201,7 +1201,9 @@ static void Roomier(int socket)
 
 static void SendUdp(int socket, uint32_t address, uint16_t port, const UdpHeader& header, const void* data, size_t size)
 {
-    if (socket < 0 || !port)
+    // Every datagram is assembled in a fixed-size stack buffer. A future
+    // caller must not write past it or advertise bytes it did not supply.
+    if (socket < 0 || !port || size > kUdpChunk || header.size != size || (size && !data))
         return;
 
     uint8_t packet[kUdpPacket];
@@ -1560,8 +1562,24 @@ static void AnswerUdp(const Ask& ask, uint64_t now)
     }
 }
 
+// The game can pass the private receive hook a datagram larger than our
+// fixed-size packet. Its UDP header is untrusted: check both actual bytes and
+// the advertised payload length before copying into Arrival.bytes.
+static bool InboxPacketFits(const uint8_t* packet, int size)
+{
+    if (!packet || size < (int)sizeof(UdpHeader) || size > (int)kUdpPacket)
+        return false;
+
+    UdpHeader header;
+    memcpy(&header, packet, sizeof(header));
+    return (size_t)header.size == (size_t)size - sizeof(header);
+}
+
 static void Deliver(uint32_t from, const uint8_t* packet, int size)
 {
+    if (!InboxPacketFits(packet, size))
+        return;
+
     Spin lock(g_inboxLock);
 
     if (!g_inbox || g_inboxCount >= kUdpInbox)
