@@ -536,7 +536,13 @@ static const char* StringArgument(uint64_t L, int index)
     if (length + 1 > UINTPTR_MAX - text || !RangeReadable(text, (size_t)length + 1))
         return nullptr;
 
-    return (const char*)text;
+    // HKS strings can contain arbitrary bytes; subsequent C-string API calls
+    // require exactly one terminator at the declared end, not past it.
+    const char* const bytes = (const char*)text;
+    if (bytes[length] != 0 || memchr(bytes, 0, (size_t)length))
+        return nullptr;
+
+    return bytes;
 }
 
 static uint64_t RegisterImage_h(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6,
