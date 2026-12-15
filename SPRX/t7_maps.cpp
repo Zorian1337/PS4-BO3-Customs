@@ -4607,6 +4607,13 @@ static bool FreesModZones(const ZoneInfo* zones, int count)
 
 static void WaitForModZones(const ZoneInfo* zones, int count, int from)
 {
+    // The native zone-call arrays are bounded independently of the retained
+    // wait list. Duplicated names must not extend source traversal past them.
+    constexpr int capacity = (int)(sizeof(g_waitZones) / sizeof(g_waitZones[0]));
+    if (!zones || count <= 0 || count > kMaxZoneCall ||
+        (g_reloadCheck && (g_waitZoneCount < 0 || g_waitZoneCount > capacity)))
+        return;
+
     // UI callers see the pending request before the native loader starts.
     // They never need to inspect the mutable wait-zone names.
     g_uiZoneWaitState.store(kUiZoneWaitPending, std::memory_order_release);
@@ -4621,7 +4628,7 @@ static void WaitForModZones(const ZoneInfo* zones, int count, int from)
         g_waitFrom = from;
     }
 
-    for (int i = 0; i < count && g_waitZoneCount < (int)(sizeof(g_waitZones) / sizeof(g_waitZones[0])); ++i)
+    for (int i = 0; i < count && g_waitZoneCount < capacity; ++i)
     {
         bool known = !zones[i].name;
 
@@ -5266,9 +5273,12 @@ static void NoteUnshown(const char* name)
 
 static void PruneWaitZones()
 {
+    const int waitCount = g_waitZoneCount;
+    if (waitCount < 0 || waitCount > (int)(sizeof(g_waitZones) / sizeof(g_waitZones[0])))
+        return;
     int kept = 0;
 
-    for (int i = 0; i < g_waitZoneCount; ++i)
+    for (int i = 0; i < waitCount; ++i)
     {
         if (ZoneStateOf(g_waitZones[i]) == 0)
             continue;
@@ -8164,9 +8174,13 @@ void T7Maps_FrameWork()
     }
 
     int ready = 0;
+    const int waitCount = g_waitZoneCount;
+    const bool validWaitCount = waitCount >= 0 &&
+        waitCount <= (int)(sizeof(g_waitZones) / sizeof(g_waitZones[0]));
 
-    for (int i = 0; i < g_waitZoneCount; ++i)
-        ready += ZoneStateOf(g_waitZones[i]) >= 2 ? 1 : 0;
+    if (validWaitCount)
+        for (int i = 0; i < waitCount; ++i)
+            ready += ZoneStateOf(g_waitZones[i]) >= 2 ? 1 : 0;
 
     if (ready != g_readyZones)
     {
@@ -8174,7 +8188,7 @@ void T7Maps_FrameWork()
         g_modsLuaDirty.store(true);
     }
 
-    if (ready < g_waitZoneCount || AnyZoneLoading())
+    if (!validWaitCount || ready < waitCount || AnyZoneLoading())
     {
         g_uiZoneWaitState.store(kUiZoneWaitPending, std::memory_order_release);
         if (!g_reloadHeld && sceKernelGetProcessTime() - g_reloadSince > kModLoadWaitUs)
