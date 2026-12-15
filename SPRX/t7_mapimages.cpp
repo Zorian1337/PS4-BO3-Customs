@@ -585,7 +585,7 @@ static uint64_t RegisterImage_h(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t 
     return ((Hook_t)g_registerOriginal)(a1, a2, a3, a4, a5, a6, x0, x1, x2, x3, x4, x5, x6, x7);
 }
 
-static uint64_t ElementArgument(uint64_t L)
+static uint64_t ElementArgument(uint64_t L, uint16_t* generationOut = nullptr)
 {
     if (!L || L > UINTPTR_MAX - kStateTop || !RangeReadable((uintptr_t)L + kStateBase, 8) ||
         !RangeReadable((uintptr_t)L + kStateTop, 8))
@@ -620,8 +620,9 @@ static uint64_t ElementArgument(uint64_t L)
 
     const uint64_t generation = g_base + kGenerations + 2 * (uint64_t)index;
 
+    const uint16_t handleGeneration = *(uint16_t*)(handle + 2);
     if (!RangeReadable((uintptr_t)generation, 2) ||
-        *(uint16_t*)(handle + 2) != *(uint16_t*)generation)
+        handleGeneration != *(uint16_t*)generation)
         return 0;
 
     const uint64_t elementOffset = kElements + 408 * (uint64_t)index;
@@ -631,7 +632,11 @@ static uint64_t ElementArgument(uint64_t L)
 
     const uint64_t element = g_base + elementOffset;
 
-    return RangeReadable((uintptr_t)element, 408) ? element : 0;
+    if (!RangeReadable((uintptr_t)element, 408))
+        return 0;
+    if (generationOut)
+        *generationOut = handleGeneration;
+    return element;
 }
 
 static uint64_t SetImage_h(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6,
@@ -661,7 +666,8 @@ static uint64_t SetImage_h(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, u
 
         // A stale element handle must never be forwarded with a retired custom
         // image pointer. ElementArgument validates its index/generation.
-        const uint64_t element = ElementArgument(a1);
+        uint16_t elementGeneration = 0;
+        const uint64_t element = ElementArgument(a1, &elementGeneration);
 
         if (!element)
             return 0;
@@ -691,10 +697,13 @@ static uint64_t SetImage_h(uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, u
 
             const uint64_t white = g_findAsset ? g_findAsset(kImageType, "$white", 0, 0) : 0;
             // The native lookup may reenter UI code. Revalidate the original
-            // element before writing the fallback image into it.
+            // element AND its generation before writing; a recycled slot
+            // can have the same address with a new, valid handle.
+            uint16_t currentGeneration = 0;
             if (white && white <= UINTPTR_MAX - kImageStreamed &&
                 RangeReadable((uintptr_t)white + kImageStreamed, 1) &&
-                !*(uint8_t*)(white + kImageStreamed) && ElementArgument(a1) == element)
+                !*(uint8_t*)(white + kImageStreamed) &&
+                ElementArgument(a1, &currentGeneration) == element && currentGeneration == elementGeneration)
             {
                 *(uint64_t*)(element + kElementImage) = white;
                 *(uint8_t*)(element + kElementFlags) &= (uint8_t)~2;
