@@ -28,9 +28,10 @@ static char g_sessionMods[2][56] = {"bots", "lobby"};
 static uintptr_t g_base = 1;
 static int g_sessionModCount = 2, g_loadedCount = 2, g_stackCount = 2;
 static int loadedMode = 1, sessionMode = 1;
-static bool loading = false;
+static bool loading = false, handoff = false;
 static int pendingSlot = -1, pendingKind = -1;
-static bool AnyZoneLoading() { return loading; }
+[[maybe_unused]] static bool AnyZoneLoading() { return loading; }
+[[maybe_unused]] static bool T7Maps_UiTransitionBusy() { return loading || handoff; }
 static int LoadedModeCommon() { return loadedMode; }
 static int SessionModeCommon() { return sessionMode; }
 static bool EqualsNoCase(const char* a, const char* b) { return strcasecmp(a, b) == 0; }
@@ -60,8 +61,11 @@ int main() {
     if (T7Maps_SessionModsReady()) return 8;
     std::strcpy(g_stack[1].mod.name, "lobby");
     if (!T7Maps_SessionModsReady()) return 9;
+    handoff=true; if (T7Maps_SessionModsReady()) { std::puts("FAIL: launch released during pending frontend handoff"); return 13; } handoff=false;
     g_sessionModCount=0; if (T7Maps_SessionModsReady()) return 10;
-    g_loadedCount=0; if (!T7Maps_SessionModsReady()) return 11;
+    g_loadedCount=0; if (T7Maps_SessionModsReady()) { std::puts("FAIL: empty host admitted retained stack"); return 14; }
+    g_stackCount=0; if (!T7Maps_SessionModsReady()) return 11;
+    handoff=true; if (T7Maps_SessionModsReady()) return 15; handoff=false;
     g_sessionModCount=-1; if (T7Maps_SessionModsReady()) return 12;
     std::puts("PASS: exact host order, core/mode completion, mode identity, no extra/foreign stack and empty host readiness");
 }
@@ -71,5 +75,5 @@ with tempfile.TemporaryDirectory(prefix="bo3-session-ready-") as directory:
     exe = Path(directory) / "ready"
     cpp.write_text(fixture, encoding="utf-8")
     subprocess.run([os.environ.get("CXX", "g++"), "-std=c++20", "-Wall", "-Wextra", "-Werror",
-                    "-fsanitize=address,undefined", str(cpp), "-o", str(exe)], check=True)
+                    "-fsanitize=address,undefined", "-no-pie", str(cpp), "-o", str(exe)], check=True)
     subprocess.run([str(exe)], check=True)
