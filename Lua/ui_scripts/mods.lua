@@ -491,15 +491,20 @@ function UI.Choose(menu, controller, name)
   UI.controller = Controller(controller)
   -- Preserve the last confirmed menu choice until the native callback
   -- reports whether this request was accepted.
+  local prior = UI.pending
+  local confirmed = ChosenList()
+  if prior ~= nil and prior.optimistic ~= nil and rawget(_G, "BO3CustomsChosenMods") == prior.optimistic then
+    confirmed = prior.previous
+  end
   local previous = {}
-  for i, selected in ipairs(ChosenList()) do
+  for i, selected in ipairs(confirmed) do
     previous[i] = selected
   end
   UI.pending = { menu = menu, controller = Controller(controller), request = name, previous = previous }
   Log("chose " .. tostring(name) .. " (controller " .. type(controller) .. ")")
   local ok, err = pcall(engine.SetDvar, "bo3customs_mod", name)
   if not ok then
-    UI.pending = nil
+    UI.pending = prior
     Log("selection request failed: " .. tostring(err))
     UI.SetStatus("Unable to update mod selection. Your previous selection is unchanged.")
     return false
@@ -538,7 +543,10 @@ function UI.Toggle(menu, controller, folder)
     table.insert(list, folder)
   end
   if UI.Choose(menu, controller, #list > 0 and table.concat(list, ",") or "!off") then
-    UI.SetChosen(list)
+    if UI.pending ~= nil then
+      UI.pending.optimistic = list
+      UI.SetChosen(list)
+    end
   end
 end
 
@@ -549,7 +557,11 @@ function UI.Unload(menu, controller)
   end
   -- Queue recovery before refreshing widgets supplied by the active mod.
   if UI.Choose(menu, controller, "!off") then
-    UI.SetChosen({})
+    if UI.pending ~= nil then
+      local list = {}
+      UI.pending.optimistic = list
+      UI.SetChosen(list)
+    end
   end
 end
 
@@ -629,7 +641,11 @@ function UI.Applied(name, state, message)
     return
   end
   UI.pending = nil
-  if state == -1 and pending ~= nil and pending.previous ~= nil then
+  -- Current SPRX publishes a fresh chosen table before reporting the result.
+  -- Only roll back an optimistic table still owned by this request (older
+  -- providers); never overwrite a newer authoritative native publication.
+  if state == -1 and pending ~= nil and pending.optimistic ~= nil and
+      rawget(_G, "BO3CustomsChosenMods") == pending.optimistic then
     UI.SetChosen(pending.previous)
   end
   Log("applied " .. tostring(name) .. ": state " .. tostring(state) .. ", " .. tostring(message))
