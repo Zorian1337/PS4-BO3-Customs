@@ -19,6 +19,7 @@ internal static class FidelityChecks
         Normals();
         Meshes();
         EmbeddedWorldModels.Run();
+        TextureComboAliasChecks.Run();
         AnimatedTextures();
         GameShaders();
         Densities();
