@@ -4383,12 +4383,12 @@ static int ZoneRecordsFree()
     return kZoneRecordMax - kLevelZoneRoom - *(const int32_t*)(g_base + kZoneRecordCount);
 }
 
-static int StackEntries(int from, int mode, ZoneInfo* out, int room, int* records, int* through)
+static int StackEntries(int from, int mode, ZoneInfo* out, int room, int* records, int* through, int plannedCount)
 {
     int n = 0;
     *through = from;
 
-    for (int i = from; i < g_stackCount; ++i)
+    for (int i = from; i < plannedCount; ++i)
     {
         const uint32_t rank = (uint32_t)i < kModRankMax ? (uint32_t)i : kModRankMax;
         const int32_t flags = (int32_t)((uint32_t)kModZoneFlags | (rank << kModRankShift));
@@ -4407,7 +4407,7 @@ static int StackEntries(int from, int mode, ZoneInfo* out, int room, int* record
         if (needed > *records)
         {
             T7Log_Write("[Mods] the game has no zone slots left for %s (mod %d of %d): it and the mods after it stay unloaded",
-                        g_stack[i].mod.name, i + 1, g_stackCount);
+                        g_stack[i].mod.name, i + 1, plannedCount);
             break;
         }
 
@@ -4548,7 +4548,7 @@ static int AddModZones(const ZoneInfo* zones, int count, ZoneInfo* out)
     memcpy(out, zones, (size_t)count * sizeof(ZoneInfo));
     int records = recordsAvailable;
     int through = 0;
-    const int added = StackEntries(0, mode, out + count, room, &records, &through);
+    const int added = StackEntries(0, mode, out + count, room, &records, &through, g_stackCount);
 
     const bool moreRequested = added > 0 && through < g_stackCount;
 
@@ -4907,6 +4907,19 @@ static void AppendMods(const char (*names)[kNameMax], int wanted, int mode)
         memcpy(previous, g_stack, (size_t)previousCount * sizeof(StackMod));
 
     SetStack(names, wanted);
+    const int plannedCount = g_stackCount;
+    if (plannedCount < from)
+    {
+        if (previous)
+            memcpy(g_stack, previous, (size_t)previousCount * sizeof(StackMod));
+        g_stackCount = previousCount;
+        EndListWrite();
+        free(previous);
+        return;
+    }
+    // The planner may inspect the hidden tail, but file lookup workers must
+    // see only the accepted prefix, including during the native zone call.
+    g_stackCount = from;
     EndListWrite();
 
     if (from == 0)
@@ -4915,16 +4928,19 @@ static void AppendMods(const char (*names)[kNameMax], int wanted, int mode)
     int records = ZoneRecordsFree();
     int loads = 0;
 
-    for (int at = from; at < g_stackCount;)
+    for (int at = from; at < plannedCount;)
     {
         ZoneInfo zones[kMaxZoneCall];
         int through = at;
-        const int count = StackEntries(at, mode, zones, kExpandedZones / 2, &records, &through);
+        BeginListWrite();
+        const int count = StackEntries(at, mode, zones, kExpandedZones / 2, &records, &through, plannedCount);
+        g_stackCount = through;
+        if (through != at)
+            SetLoaded(through);
+        EndListWrite();
 
         if (through == at)
             break;
-
-        SetLoaded(through);
 
         for (int i = 0; i < count; ++i)
             T7Log_Write("[Mods] %s loads now (%s is already loaded)", zones[i].name, k_modeCommons[mode]);
@@ -4939,23 +4955,12 @@ static void AppendMods(const char (*names)[kNameMax], int wanted, int mode)
         at = through;
     }
 
-    if (g_loadedCount < g_stackCount)
+    if (g_loadedCount == from && from < plannedCount)
     {
         BeginListWrite();
-
-        if (g_loadedCount == from)
-        {
-            if (previous)
-                memcpy(g_stack, previous, (size_t)previousCount * sizeof(StackMod));
-
-            g_stackCount = previousCount;
-        }
-        else
-        {
-            // Only the accepted prefix can provide file redirects.
-            g_stackCount = g_loadedCount;
-        }
-
+        if (previous)
+            memcpy(g_stack, previous, (size_t)previousCount * sizeof(StackMod));
+        g_stackCount = previousCount;
         EndListWrite();
     }
 

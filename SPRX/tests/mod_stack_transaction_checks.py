@@ -58,6 +58,7 @@ static int plannedZones = 0;
 static int lastPlannedFrom = 0;
 static int claimResets = 0;
 static int writes = 0;
+static int nativeLoads = 0;
 static bool failSnapshot = false;
 [[maybe_unused]] static void* TestMalloc(size_t bytes) { return failSnapshot ? nullptr : std::malloc(bytes); }
 
@@ -80,8 +81,8 @@ static void SetStack(const char (*names)[kNameMax], int count) {
         g_stack[i].fingerprint = 99;
     }
 }
-static int StackEntries(int from, int, ZoneInfo* out, int, int*, int* through) {
-    if (plannedZones > 0 && from <= lastPlannedFrom) {
+static int StackEntries(int from, int, ZoneInfo* out, int, int*, int* through, int plannedCount) {
+    if (plannedZones > 0 && from <= lastPlannedFrom && from < plannedCount) {
         out[0] = {"core_mod", 0, 0, 0, 0, 0, 0};
         *through = from + 1;
         return plannedZones;
@@ -100,7 +101,14 @@ static void SetLoaded(int count) {
 PRODUCTION
 static void WaitForModZones(const ZoneInfo*, int, int) {}
 static uint64_t LoadXAssets_h(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
-                              double, double, double, double, double, double, double, double) { return 0; }
+                              double, double, double, double, double, double, double, double) {
+    ++nativeLoads;
+    if (writes || g_stackCount != g_loadedCount) {
+        std::fprintf(stderr, "FAIL: native load sees unaccepted file redirects (%d vs %d) or a held writer lock\n", g_stackCount, g_loadedCount);
+        std::abort();
+    }
+    return 0;
+}
 APPEND
 #undef malloc
 
@@ -120,6 +128,7 @@ static void ResetFixture(bool previouslyLoaded) {
     lastPlannedFrom = 0;
     claimResets = 0;
     writes = 0;
+    nativeLoads = 0;
     failSnapshot = false;
     requestedCount = 1;
 }
@@ -169,8 +178,8 @@ int main() {
     char three[3][kNameMax] = {"oldmod", "secondmod", "thirdmod"};
     AppendMods(three, 3, 1);
     if (g_stackCount != 2 || g_loadedCount != 2 ||
-        std::strcmp(g_loaded[1], "secondmod")) return 8;
-    std::puts("PASS: partial append hides the unplanned tail");
+        std::strcmp(g_loaded[1], "secondmod") || nativeLoads != 1 || writes) return 8;
+    std::puts("PASS: partial append hides the unplanned tail during and after native loading");
 
     ResetFixture(true);
     plannedZones = 1;
